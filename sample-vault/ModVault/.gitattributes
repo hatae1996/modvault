@@ -1,0 +1,5 @@
+# 100MB가 넘는 파일(.pak 등)은 GitHub에 그냥 올라가지 않아요.
+# Git LFS(https://git-lfs.com)를 설치한 뒤 아래 줄의 # 을 지우면 큰 파일도 백업돼요.
+# *.pak filter=lfs diff=lfs merge=lfs -text
+# *.bundle filter=lfs diff=lfs merge=lfs -text
+# *.assets filter=lfs diff=lfs merge=lfs -text

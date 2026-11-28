@@ -1,0 +1,22 @@
+{
+  "name": "REKA 한글 번역",
+  "version": "0.1.0",
+  "author": "나",
+  "description": "REKA 한국어 번역. Claude와 함께 작업 중.",
+  "gameVersion": "",
+  "gameBuild": "",
+  "install": [
+    {
+      "from": "files",
+      "root": "game",
+      "to": ""
+    }
+  ],
+  "changelog": [
+    {
+      "version": "0.1.0",
+      "date": "2026-11-28",
+      "notes": "금고로 옮김"
+    }
+  ]
+}

@@ -1,0 +1,493 @@
+//! Tauri layer: turns modcore into commands the UI can call.
+
+use base64::Engine as _;
+use modcore::engine::{self, ApplyReport, ChangeRequest, Ctx, HashCache, ModStatus, Roots};
+use modcore::git::{self, GitStatus};
+use modcore::model::{ChangelogEntry, GameDef};
+use modcore::state::Store;
+use modcore::steam::{self, SteamApp};
+use modcore::vault::{self, Vault, VaultGame};
+use modcore::workspace::{self, Workspace};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{Manager, State};
+
+struct AppState {
+    store: Mutex<Store>,
+    cache: HashCache,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: ToString>(e: E) -> String {
+    e.to_string()
+}
+
+// ------------------------------------------------------------------ views sent to the UI
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Library {
+    vault: Option<VaultView>,
+    vault_error: Option<String>,
+    steam_root: Option<PathBuf>,
+    data_dir: PathBuf,
+    games: Vec<GameView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultView {
+    id: String,
+    name: String,
+    path: PathBuf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallView {
+    path: PathBuf,
+    /// "steam" or "manual"
+    source: &'static str,
+    build_id: Option<String>,
+    last_updated: Option<i64>,
+    fully_installed: bool,
+    exe_found: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameView {
+    id: String,
+    name: String,
+    steam_app_id: Option<u32>,
+    accent: Option<String>,
+    short: Option<String>,
+    notes: Option<String>,
+    dir: PathBuf,
+    cover: Option<String>,
+    errors: Vec<String>,
+    install: Option<InstallView>,
+    mods: Vec<ModView>,
+    workspace: Option<Workspace>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModView {
+    id: String,
+    name: String,
+    version: String,
+    author: Option<String>,
+    description: Option<String>,
+    game_version: Option<String>,
+    game_build: Option<String>,
+    requires: Vec<String>,
+    changelog: Vec<ChangelogEntry>,
+    dir: PathBuf,
+    status: ModStatus,
+}
+
+// ------------------------------------------------------------------ helpers
+
+/// Finds the vault: saved path first, then (drive letter changed?) a drive scan by vault id.
+fn resolve_vault(store: &mut Store) -> Result<Option<Vault>, String> {
+    let cfg = &store.state.config;
+    if let Some(p) = cfg.vault_path.clone().filter(|p| vault::is_vault(p)) {
+        return vault::load(&p).map(Some).map_err(err);
+    }
+    if let Some(id) = cfg.vault_id.clone() {
+        if let Some((p, _)) = vault::find_vaults().into_iter().find(|(_, info)| info.id == id) {
+            store.state.config.vault_path = Some(p.clone());
+            store.save().map_err(err)?;
+            return vault::load(&p).map(Some).map_err(err);
+        }
+    }
+    Ok(None)
+}
+
+fn current_vault(store: &mut Store) -> Result<Vault, String> {
+    resolve_vault(store)?.ok_or_else(|| "모드 금고(외장하드)가 연결되어 있지 않아요".to_string())
+}
+
+fn steam_libraries(store: &Store) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let root = store.state.config.steam_path.clone().filter(|p| p.exists()).or_else(steam::steam_root);
+    let libs = root.as_deref().map(steam::library_folders).unwrap_or_default();
+    (root, libs)
+}
+
+fn locate_game(store: &Store, def: &GameDef, libs: &[PathBuf]) -> Option<InstallView> {
+    let steam_app: Option<SteamApp> = steam::find_app(libs, def.steam_app_id, def.install_dir.as_deref());
+    let exe_check = |p: &Path| def.exe.as_ref().map(|exe| p.join(exe).is_file());
+    if let Some(manual) = store.state.config.game_paths.get(&def.id).filter(|p| p.is_dir()) {
+        return Some(InstallView {
+            path: manual.clone(),
+            source: "manual",
+            build_id: steam_app.as_ref().and_then(|a| a.build_id.clone()),
+            last_updated: steam_app.as_ref().and_then(|a| a.last_updated),
+            fully_installed: true,
+            exe_found: exe_check(manual),
+        });
+    }
+    steam_app.map(|a| InstallView {
+        exe_found: exe_check(&a.path),
+        path: a.path,
+        source: "steam",
+        build_id: a.build_id,
+        last_updated: a.last_updated,
+        fully_installed: a.fully_installed,
+    })
+}
+
+fn cover_data_url(p: &Path) -> Option<String> {
+    let bytes = std::fs::read(p).ok()?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let mime = match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => "image/jpeg",
+    };
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+// ------------------------------------------------------------------ commands
+
+#[tauri::command]
+async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
+    let mut store = state.store.lock().unwrap();
+    let (vault, vault_error) = match resolve_vault(&mut store) {
+        Ok(v) => (v, None),
+        Err(e) => (None, Some(e)),
+    };
+    let (steam_root, libs) = steam_libraries(&store);
+    let mut games = Vec::new();
+    if let Some(v) = &vault {
+        for g in &v.games {
+            let install = locate_game(&store, &g.def, &libs);
+            let roots = Roots::system(install.as_ref().map(|i| i.path.clone()));
+            let applied = store.state.applied.get(&g.def.id);
+            let mods = g
+                .mods
+                .iter()
+                .map(|m| {
+                    let rec = applied.and_then(|a| a.get(&m.manifest.id));
+                    let mf = &m.manifest;
+                    ModView {
+                        id: mf.id.clone(),
+                        name: mf.name.clone(),
+                        version: mf.version.clone(),
+                        author: mf.author.clone(),
+                        description: mf.description.clone(),
+                        game_version: mf.game_version.clone(),
+                        game_build: mf.game_build.clone(),
+                        requires: mf.requires.clone(),
+                        changelog: mf.changelog.clone(),
+                        dir: m.dir.clone(),
+                        status: engine::mod_status(m, &roots, rec, &state.cache),
+                    }
+                })
+                .collect();
+            games.push(GameView {
+                id: g.def.id.clone(),
+                name: g.def.name.clone(),
+                steam_app_id: g.def.steam_app_id,
+                accent: g.def.accent.clone(),
+                short: g.def.short.clone(),
+                notes: g.def.notes.clone(),
+                dir: g.dir.clone(),
+                cover: g.cover.as_deref().and_then(cover_data_url),
+                errors: g.errors.clone(),
+                workspace: install.as_ref().and_then(|i| workspace::scan(&i.path, g, &state.cache)),
+                install,
+                mods,
+            });
+        }
+    }
+    Ok(Library {
+        vault: vault.map(|v| VaultView { id: v.info.id, name: v.info.name, path: v.root }),
+        vault_error,
+        steam_root,
+        data_dir: store.dir.clone(),
+        games,
+    })
+}
+
+#[tauri::command]
+async fn apply_changes(state: State<'_, AppState>, game_id: String, request: ChangeRequest) -> CmdResult<ApplyReport> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let (_, libs) = steam_libraries(&store);
+    let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
+    let roots = Roots::system(Some(install.path.clone()));
+    let ctx = Ctx {
+        game,
+        roots: &roots,
+        cache: &state.cache,
+        backup_dir: store.backup_root().join(&game_id),
+        game_build: install.build_id.clone(),
+    };
+    let mut applied = store.state.applied.get(&game_id).cloned().unwrap_or_default();
+    let mut persist = |a: &modcore::state::GameApplied| -> modcore::Result<()> {
+        store.state.applied.insert(game_id.clone(), a.clone());
+        store.save()
+    };
+    let report = engine::apply_changes(&ctx, &mut applied, &request, &mut persist).map_err(err)?;
+    // keep the status table in the Claude workspace current
+    if workspace::ws_dir(&install.path).is_dir() {
+        let _ = write_workspace(&store, game, &install, &state.cache);
+    }
+    Ok(report)
+}
+
+/// Status of each vault mod on this PC, in words, for CLAUDE.md.
+fn status_words(store: &Store, game: &VaultGame, install: &InstallView, cache: &HashCache) -> Vec<(String, String, String, String)> {
+    let roots = Roots::system(Some(install.path.clone()));
+    let applied = store.state.applied.get(&game.def.id);
+    game.mods
+        .iter()
+        .map(|m| {
+            let st = engine::mod_status(m, &roots, applied.and_then(|a| a.get(&m.manifest.id)), cache);
+            let word = match st.state {
+                engine::ApplyState::Applied if st.damaged => "적용됨 (게임 업데이트로 일부 파일이 바뀜)".to_string(),
+                engine::ApplyState::Applied => format!("적용됨 (v{})", st.applied_version.unwrap_or_default()),
+                engine::ApplyState::AppliedUntracked => "파일은 있지만 앱 기록 없음".to_string(),
+                engine::ApplyState::NotApplied => "꺼짐".to_string(),
+            };
+            (m.manifest.id.clone(), m.manifest.name.clone(), m.manifest.version.clone(), word)
+        })
+        .collect()
+}
+
+fn write_workspace(store: &Store, game: &VaultGame, install: &InstallView, cache: &HashCache) -> Result<PathBuf, String> {
+    let info = workspace::GameInfo {
+        name: &game.def.name,
+        game_dir: &install.path,
+        build: install.build_id.as_deref(),
+        mods: status_words(store, game, install, cache),
+    };
+    workspace::prepare(&install.path, game, &info, cache).map_err(err)
+}
+
+/// Creates `_ModVault` in the game folder (rules for Claude + working copies of the mods).
+#[tauri::command]
+async fn prepare_workspace(state: State<'_, AppState>, game_id: String) -> CmdResult<PathBuf> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let (_, libs) = steam_libraries(&store);
+    let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
+    write_workspace(&store, game, &install, &state.cache)
+}
+
+/// Saves a mod Claude finished into the vault, and registers it as applied when the game
+/// folder already holds exactly those files.
+#[tauri::command]
+async fn upload_workspace_mod(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<String> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let (_, libs) = steam_libraries(&store);
+    let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
+    let version = workspace::upload(&install.path, game, &mod_id, &state.cache).map_err(err)?;
+
+    let vault = vault::load(&vault.root).map_err(err)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let m = game.get_mod(&mod_id).ok_or("저장한 모드를 다시 읽지 못했어요")?;
+    let roots = Roots::system(Some(install.path.clone()));
+    let ctx = Ctx {
+        game,
+        roots: &roots,
+        cache: &state.cache,
+        backup_dir: store.backup_root().join(&game_id),
+        game_build: install.build_id.clone(),
+    };
+    let mut applied = store.state.applied.get(&game_id).cloned().unwrap_or_default();
+    let originals = workspace::ws_dir(&install.path).join("originals");
+    let adopted = engine::adopt(&ctx, &mut applied, m, &originals);
+    store.state.applied.insert(game_id.clone(), applied);
+    store.save().map_err(err)?;
+    let _ = write_workspace(&store, game, &install, &state.cache);
+    Ok(match adopted {
+        Ok(true) => format!("v{version}을 금고에 저장하고, 게임에 들어 있는 파일을 이 PC의 적용 기록으로 등록했어요"),
+        Ok(false) => format!("v{version}을 금고에 저장했어요. 게임 폴더의 파일과 달라서 적용은 하지 않았어요. 체크하고 적용을 누르면 들어가요"),
+        Err(e) => format!("v{version}을 금고에 저장했어요. 적용 기록 등록은 실패했어요: {e}"),
+    })
+}
+
+/// Throws away edits in a working copy and replaces it with the vault version.
+#[tauri::command]
+async fn reset_workspace_mod(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<()> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let m = game.get_mod(&mod_id).ok_or("금고에 이 모드가 없어요")?;
+    let (_, libs) = steam_libraries(&store);
+    let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
+    let wdir = workspace::ws_dir(&install.path).join("mods").join(&mod_id);
+    workspace::refresh_from_vault(&wdir, m, &state.cache).map_err(err)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FoundVault {
+    path: PathBuf,
+    name: String,
+    id: String,
+}
+
+#[tauri::command]
+async fn find_vaults() -> CmdResult<Vec<FoundVault>> {
+    Ok(vault::find_vaults().into_iter().map(|(path, i)| FoundVault { path, name: i.name, id: i.id }).collect())
+}
+
+#[tauri::command]
+async fn set_vault_path(state: State<'_, AppState>, path: String) -> CmdResult<()> {
+    let p = PathBuf::from(&path);
+    if !vault::is_vault(&p) {
+        return Err("이 폴더에는 vault.json이 없어요. '새 금고 만들기'로 만들 수 있어요".into());
+    }
+    let v = vault::load(&p).map_err(err)?;
+    let mut store = state.store.lock().unwrap();
+    store.state.config.vault_path = Some(p);
+    store.state.config.vault_id = Some(v.info.id);
+    store.save().map_err(err)
+}
+
+#[tauri::command]
+async fn create_vault(state: State<'_, AppState>, path: String, name: String) -> CmdResult<()> {
+    let p = PathBuf::from(&path);
+    let info = vault::create(&p, &name).map_err(err)?;
+    let mut store = state.store.lock().unwrap();
+    store.state.config.vault_path = Some(p);
+    store.state.config.vault_id = Some(info.id);
+    store.save().map_err(err)
+}
+
+#[tauri::command]
+async fn set_game_path(state: State<'_, AppState>, game_id: String, path: Option<String>) -> CmdResult<()> {
+    let mut store = state.store.lock().unwrap();
+    match path {
+        Some(p) => {
+            let p = PathBuf::from(p);
+            if !p.is_dir() {
+                return Err("폴더가 존재하지 않아요".into());
+            }
+            store.state.config.game_paths.insert(game_id, p);
+        }
+        None => {
+            store.state.config.game_paths.remove(&game_id);
+        }
+    }
+    store.save().map_err(err)
+}
+
+/// Records the current Steam build in mod.json: "this mod works on this game version".
+#[tauri::command]
+async fn mark_verified(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<String> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let m = game.get_mod(&mod_id).ok_or("모드를 찾을 수 없어요")?;
+    let (_, libs) = steam_libraries(&store);
+    let build = locate_game(&store, &game.def, &libs)
+        .and_then(|i| i.build_id)
+        .ok_or("현재 게임 빌드를 알 수 없어요 (Steam 게임만 지원)")?;
+    vault::set_manifest_field(m, "gameBuild", serde_json::Value::String(build.clone())).map_err(err)?;
+    Ok(build)
+}
+
+#[tauri::command]
+async fn create_mod(state: State<'_, AppState>, game_id: String, name: String, id: String) -> CmdResult<String> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let m = vault::create_mod(game, &name, &id).map_err(err)?;
+    let _ = tauri_plugin_opener::open_path(m.dir.to_string_lossy().to_string(), None::<&str>);
+    Ok(m.manifest.id)
+}
+
+#[tauri::command]
+async fn create_game(state: State<'_, AppState>, def: GameDef) -> CmdResult<String> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    vault::create_game(&vault.root, def).map(|d| d.id).map_err(err)
+}
+
+#[tauri::command]
+async fn open_path(path: String) -> CmdResult<()> {
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(err)
+}
+
+#[tauri::command]
+async fn launch_game(app_id: u32) -> CmdResult<()> {
+    tauri_plugin_opener::open_url(format!("steam://rungameid/{app_id}"), None::<&str>).map_err(err)
+}
+
+#[tauri::command]
+async fn git_status(state: State<'_, AppState>) -> CmdResult<GitStatus> {
+    let mut store = state.store.lock().unwrap();
+    Ok(match resolve_vault(&mut store)? {
+        Some(v) => git::status(&v.root),
+        None => GitStatus::default(),
+    })
+}
+
+#[tauri::command]
+async fn git_backup(state: State<'_, AppState>, message: String) -> CmdResult<String> {
+    let mut store = state.store.lock().unwrap();
+    let v = current_vault(&mut store)?;
+    git::backup(&v.root, &message).map_err(err)
+}
+
+#[tauri::command]
+async fn git_pull(state: State<'_, AppState>) -> CmdResult<String> {
+    let mut store = state.store.lock().unwrap();
+    let v = current_vault(&mut store)?;
+    git::pull(&v.root).map_err(err)
+}
+
+#[tauri::command]
+async fn git_init(state: State<'_, AppState>, remote: Option<String>) -> CmdResult<String> {
+    let mut store = state.store.lock().unwrap();
+    let v = current_vault(&mut store)?;
+    git::init(&v.root, remote.as_deref()).map_err(err)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            let store = Store::open(&dir).map_err(|e| e.to_string())?;
+            app.manage(AppState { store: Mutex::new(store), cache: HashCache::default() });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_library,
+            apply_changes,
+            find_vaults,
+            set_vault_path,
+            create_vault,
+            set_game_path,
+            mark_verified,
+            create_mod,
+            create_game,
+            open_path,
+            launch_game,
+            git_status,
+            git_backup,
+            git_pull,
+            git_init,
+            prepare_workspace,
+            upload_workspace_mod,
+            reset_workspace_mod
+        ])
+        .run(tauri::generate_context!())
+        .expect("ModVault 실행 중 오류");
+}

@@ -1,0 +1,52 @@
+name: Windows 설치 파일 만들기
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            modcore -> target
+
+      - name: 의존성 설치
+        run: npm ci
+
+      - name: 핵심 로직 테스트
+        run: cargo test --manifest-path modcore/Cargo.toml
+
+      # 빌드한 설치 파일을 GitHub Releases에 올려요 (저장소의 Releases에서 바로 받을 수 있음)
+      - name: 앱 빌드 + 릴리스에 올리기
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: ModVault v__VERSION__
+          releaseBody: "ModVault_x64-setup.exe를 받아 실행하면 설치돼요."
+          releaseDraft: false
+          prerelease: false
+
+      - name: 설치 파일 올리기 (Actions 결과에도 보관)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ModVault-windows-setup
+          path: src-tauri/target/release/bundle/nsis/*.exe

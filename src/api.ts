@@ -1,0 +1,183 @@
+// Types mirror src-tauri/src/lib.rs. Outside Tauri (plain browser) a demo backend is used.
+
+export type ApplyState = "notApplied" | "applied" | "appliedUntracked";
+
+export interface ModStatus {
+  state: ApplyState;
+  outdated: boolean;
+  damaged: boolean;
+  damagedFiles: string[];
+  appliedVersion: string | null;
+  appliedAt: number | null;
+  appliedGameBuild: string | null;
+  fileCount: number;
+  totalSize: number;
+  files: string[];
+  error: string | null;
+}
+
+export interface ChangelogEntry {
+  version: string;
+  date?: string | null;
+  notes: string;
+}
+
+export interface ModView {
+  id: string;
+  name: string;
+  version: string;
+  author: string | null;
+  description: string | null;
+  gameVersion: string | null;
+  gameBuild: string | null;
+  requires: string[];
+  changelog: ChangelogEntry[];
+  dir: string;
+  status: ModStatus;
+}
+
+export interface InstallView {
+  path: string;
+  source: "steam" | "manual";
+  buildId: string | null;
+  lastUpdated: number | null;
+  fullyInstalled: boolean;
+  exeFound: boolean | null;
+}
+
+export type WsState = "new" | "changed" | "conflict" | "stale" | "same";
+
+export interface WsMod {
+  id: string;
+  name: string;
+  version: string;
+  vaultVersion: string | null;
+  state: WsState;
+  fileCount: number;
+  changelogTop: string | null;
+  error: string | null;
+}
+
+export interface Workspace {
+  path: string;
+  mods: WsMod[];
+  originals: number;
+}
+
+export interface GameView {
+  id: string;
+  name: string;
+  steamAppId: number | null;
+  accent: string | null;
+  short: string | null;
+  notes: string | null;
+  dir: string;
+  cover: string | null;
+  errors: string[];
+  install: InstallView | null;
+  mods: ModView[];
+  workspace: Workspace | null;
+}
+
+export interface Library {
+  vault: { id: string; name: string; path: string } | null;
+  vaultError: string | null;
+  steamRoot: string | null;
+  dataDir: string;
+  games: GameView[];
+}
+
+export interface ApplyReport {
+  log: string[];
+  errors: string[];
+}
+
+export interface ChangeRequest {
+  enable: string[];
+  disable: string[];
+  allowUntrackedRemoval: boolean;
+}
+
+export interface GitStatus {
+  installed: boolean;
+  isRepo: boolean;
+  branch: string | null;
+  hasRemote: boolean;
+  remoteUrl: string | null;
+  changes: number;
+  ahead: number;
+  behind: number;
+  lastCommitMessage: string | null;
+  lastCommitTime: number | null;
+}
+
+export interface FoundVault {
+  path: string;
+  name: string;
+  id: string;
+}
+
+export interface NewGame {
+  name: string;
+  steamAppId?: number;
+  installDir?: string;
+  exe?: string;
+  accent?: string;
+  short?: string;
+}
+
+export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<T>(cmd, args);
+  }
+  const { demoInvoke } = await import("./demo");
+  return demoInvoke<T>(cmd, args ?? {});
+}
+
+export const api = {
+  loadLibrary: () => call<Library>("load_library"),
+  applyChanges: (gameId: string, request: ChangeRequest) => call<ApplyReport>("apply_changes", { gameId, request }),
+  findVaults: () => call<FoundVault[]>("find_vaults"),
+  setVaultPath: (path: string) => call<void>("set_vault_path", { path }),
+  createVault: (path: string, name: string) => call<void>("create_vault", { path, name }),
+  setGamePath: (gameId: string, path: string | null) => call<void>("set_game_path", { gameId, path }),
+  markVerified: (gameId: string, modId: string) => call<string>("mark_verified", { gameId, modId }),
+  createMod: (gameId: string, name: string, id: string) => call<string>("create_mod", { gameId, name, id }),
+  createGame: (def: NewGame) => call<string>("create_game", { def }),
+  openPath: (path: string) => call<void>("open_path", { path }),
+  launchGame: (appId: number) => call<void>("launch_game", { appId }),
+  gitStatus: () => call<GitStatus>("git_status"),
+  gitBackup: (message: string) => call<string>("git_backup", { message }),
+  gitPull: () => call<string>("git_pull"),
+  gitInit: (remote: string | null) => call<string>("git_init", { remote }),
+  prepareWorkspace: (gameId: string) => call<string>("prepare_workspace", { gameId }),
+  uploadWorkspaceMod: (gameId: string, modId: string) => call<string>("upload_workspace_mod", { gameId, modId }),
+  resetWorkspaceMod: (gameId: string, modId: string) => call<void>("reset_workspace_mod", { gameId, modId }),
+};
+
+export async function pickFolder(title: string): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const r = await open({ directory: true, multiple: false, title });
+  return typeof r === "string" ? r : null;
+}
+
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  }
+}

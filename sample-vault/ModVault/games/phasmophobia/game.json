@@ -1,0 +1,9 @@
+{
+  "name": "Phasmophobia",
+  "short": "PH",
+  "steamAppId": 739630,
+  "installDir": "Phasmophobia",
+  "exe": "Phasmophobia.exe",
+  "accent": "#8b5cf6",
+  "notes": "공식 모드 지원이 없는 게임이에요. 모드를 켠 상태로 다른 사람의 공개 방에 들어가지 않도록 주의하세요."
+}

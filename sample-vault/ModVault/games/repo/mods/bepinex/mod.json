@@ -1,0 +1,20 @@
+{
+  "name": "BepInExPack",
+  "version": "5.4.2305",
+  "author": "BepInEx",
+  "description": "R.E.P.O. 모드 로더. 다른 R.E.P.O. 모드가 이걸 필요로 해요.",
+  "install": [
+    {
+      "from": "files",
+      "root": "game",
+      "to": ""
+    }
+  ],
+  "changelog": [
+    {
+      "version": "5.4.2305",
+      "date": "2026-11-28",
+      "notes": "Thunderstore BepInExPack 5.4.2305"
+    }
+  ]
+}
