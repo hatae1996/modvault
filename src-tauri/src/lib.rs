@@ -344,27 +344,42 @@ async fn find_vaults() -> CmdResult<Vec<FoundVault>> {
     Ok(vault::find_vaults().into_iter().map(|(path, i)| FoundVault { path, name: i.name, id: i.id }).collect())
 }
 
-#[tauri::command]
-async fn set_vault_path(state: State<'_, AppState>, path: String) -> CmdResult<()> {
-    let p = PathBuf::from(&path);
-    if !vault::is_vault(&p) {
-        return Err("이 폴더에는 vault.json이 없어요. '새 금고 만들기'로 만들 수 있어요".into());
-    }
-    let v = vault::load(&p).map_err(err)?;
-    let mut store = state.store.lock().unwrap();
-    store.state.config.vault_path = Some(p);
-    store.state.config.vault_id = Some(v.info.id);
-    store.save().map_err(err)
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultPick {
+    /// false: no vault there, the UI offers to create one
+    connected: bool,
+    path: PathBuf,
 }
 
 #[tauri::command]
-async fn create_vault(state: State<'_, AppState>, path: String, name: String) -> CmdResult<()> {
-    let p = PathBuf::from(&path);
-    let info = vault::create(&p, &name).map_err(err)?;
+async fn set_vault_path(state: State<'_, AppState>, path: String) -> CmdResult<VaultPick> {
+    let picked = PathBuf::from(&path);
+    let Some(p) = vault::find_vault_near(&picked) else {
+        return Ok(VaultPick { connected: false, path: vault::new_vault_location(&picked) });
+    };
+    let v = vault::load(&p).map_err(err)?;
     let mut store = state.store.lock().unwrap();
-    store.state.config.vault_path = Some(p);
+    store.state.config.vault_path = Some(p.clone());
+    store.state.config.vault_id = Some(v.info.id);
+    store.save().map_err(err)?;
+    Ok(VaultPick { connected: true, path: p })
+}
+
+/// Makes a new vault in (or under) the picked folder. Returns where it was made.
+#[tauri::command]
+async fn create_vault(state: State<'_, AppState>, path: String, name: String, starter: bool) -> CmdResult<PathBuf> {
+    let picked = PathBuf::from(&path);
+    let p = if vault::is_vault(&picked) { picked } else { vault::new_vault_location(&picked) };
+    let info = vault::create(&p, &name).map_err(err)?;
+    if starter {
+        vault::add_starter_games(&p).map_err(err)?;
+    }
+    let mut store = state.store.lock().unwrap();
+    store.state.config.vault_path = Some(p.clone());
     store.state.config.vault_id = Some(info.id);
-    store.save().map_err(err)
+    store.save().map_err(err)?;
+    Ok(p)
 }
 
 #[tauri::command]

@@ -289,6 +289,63 @@ fn unique_id(parent: &Path, wanted: &str, fallback: &str) -> String {
     id
 }
 
+/// Where a new vault goes when the user picks `folder`: the folder itself when it is empty,
+/// otherwise a `ModVault` folder inside it (so a drive root never becomes the vault).
+pub fn new_vault_location(folder: &Path) -> PathBuf {
+    let empty = fs::read_dir(folder)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .all(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    n.starts_with('$') || n == "System Volume Information" || n == "desktop.ini" || n == "Thumbs.db"
+                })
+        })
+        .unwrap_or(true);
+    let is_root = folder.parent().is_none();
+    if empty && !is_root {
+        folder.to_path_buf()
+    } else {
+        folder.join("ModVault")
+    }
+}
+
+/// A vault directly in `folder` or one level below it.
+pub fn find_vault_near(folder: &Path) -> Option<PathBuf> {
+    if is_vault(folder) {
+        return Some(folder.to_path_buf());
+    }
+    sorted_subdirs(folder).into_iter().find(|d| is_vault(d))
+}
+
+/// Game profiles for the games this vault was made for.
+pub fn add_starter_games(vault_root: &Path) -> Result<()> {
+    let games = [
+        ("repo", "R.E.P.O.", "RP", 3241660u32, "REPO", Some("REPO.exe"), "#ff8a3d", None),
+        ("phasmophobia", "Phasmophobia", "PH", 739630, "Phasmophobia", Some("Phasmophobia.exe"), "#8b5cf6",
+            Some("공식 모드 지원이 없는 게임이에요. 모드를 켠 채 다른 사람의 공개 방에 들어가지 않도록 주의하세요.")),
+        ("reka", "REKA", "RK", 1737870, "REKA", None, "#2ee6a0", None),
+    ];
+    for (id, name, short, app, dir, exe, accent, notes) in games {
+        let gdir = vault_root.join("games").join(id);
+        if gdir.join(GAME_FILE).exists() {
+            continue;
+        }
+        fs::create_dir_all(gdir.join("mods")).map_err(|e| Error::io(&gdir, e))?;
+        let def = GameDef {
+            id: id.into(),
+            name: name.into(),
+            steam_app_id: Some(app),
+            install_dir: Some(dir.into()),
+            exe: exe.map(String::from),
+            accent: Some(accent.into()),
+            short: Some(short.into()),
+            notes: notes.map(String::from),
+        };
+        write_json(&gdir.join(GAME_FILE), &def)?;
+    }
+    Ok(())
+}
+
 /// Creates `games/<id>/game.json`.
 pub fn create_game(vault_root: &Path, mut def: GameDef) -> Result<GameDef> {
     let games = vault_root.join("games");

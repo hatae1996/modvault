@@ -161,10 +161,21 @@ export function SettingsModal({ lib, git, onClose, onChanged, notify }: { lib: L
     }
   };
 
+  const [createAt, setCreateAt] = useState<string | null>(null);
   const chooseVault = async () => {
-    const p = await pickFolder("모드 금고 폴더 선택");
+    const p = await pickFolder("모드 금고 폴더 선택 (외장하드)");
     if (!p) return !isTauri && notify("info", "브라우저 데모에서는 폴더를 고를 수 없어요");
-    wrap(() => api.setVaultPath(p), "모드 금고를 연결했어요");
+    try {
+      const r = await api.setVaultPath(p);
+      if (r.connected) {
+        notify("ok", "모드 금고를 연결했어요", [r.path]);
+        onChanged();
+      } else {
+        setCreateAt(r.path);
+      }
+    } catch (e) {
+      notify("error", "금고를 연결하지 못했어요", [String(e)]);
+    }
   };
 
   return (
@@ -172,10 +183,10 @@ export function SettingsModal({ lib, git, onClose, onChanged, notify }: { lib: L
       <section className="settings-section">
         <h3>모드 금고</h3>
         <p className="setting-value">{lib.vault ? lib.vault.path : "연결 안 됨"}</p>
-        <p className="hint">외장하드의 드라이브 문자가 PC마다 달라도, 금고 ID로 자동으로 다시 찾아요.</p>
+        <p className="hint">외장하드에 금고가 없으면 폴더를 고를 때 새로 만들 수 있어요. 드라이브 문자가 PC마다 달라도 자동으로 다시 찾아요.</p>
         <div className="row-actions">
           <button className="btn small" onClick={chooseVault} disabled={busy}>
-            다른 금고 폴더 선택
+            {lib.vault ? "다른 금고 폴더 선택" : "금고 폴더 선택"}
           </button>
           {lib.vault && (
             <button className="btn small ghost" onClick={() => api.openPath(lib.vault!.path)}>
@@ -242,6 +253,59 @@ export function SettingsModal({ lib, git, onClose, onChanged, notify }: { lib: L
       <div className="modal-actions">
         <button className="btn primary" onClick={onClose}>
           닫기
+        </button>
+      </div>
+      {createAt && (
+        <CreateVaultModal
+          path={createAt}
+          onClose={() => setCreateAt(null)}
+          onCreated={() => {
+            setCreateAt(null);
+            onChanged();
+            onClose();
+          }}
+          notify={notify}
+        />
+      )}
+    </Modal>
+  );
+}
+
+/** Offered when the picked folder has no vault yet. */
+export function CreateVaultModal({ path, onClose, onCreated, notify }: { path: string; onClose: () => void; onCreated: () => void; notify: Notify }) {
+  const [name, setName] = useState("내 모드 금고");
+  const [starter, setStarter] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const made = await api.createVault(path, name.trim() || "내 모드 금고", starter);
+      notify("ok", "새 모드 금고를 만들었어요", [made]);
+      onCreated();
+    } catch (e) {
+      notify("error", "금고를 만들지 못했어요", [String(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="여기에 새 금고를 만들까요?" onClose={onClose}>
+      <p className="modal-lead">고른 폴더에는 아직 금고가 없어요. 아래 위치에 새 금고를 만들어요.</p>
+      <p className="setting-value">{path}</p>
+      <label className="field" style={{ marginTop: 14 }}>
+        <span>금고 이름</span>
+        <input value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label className="check-line">
+        <input type="checkbox" className="check" checked={starter} onChange={(e) => setStarter(e.target.checked)} />
+        <span>R.E.P.O., Phasmophobia, REKA 게임 프로필도 같이 만들기</span>
+      </label>
+      <div className="modal-actions">
+        <button className="btn ghost" onClick={onClose}>
+          취소
+        </button>
+        <button className="btn primary" disabled={busy} onClick={submit}>
+          {busy ? "만드는 중…" : "금고 만들기"}
         </button>
       </div>
     </Modal>

@@ -1130,3 +1130,15 @@ code {
   border: 2px solid transparent;
   background-clip: padding-box;
 }
+
+.modal-lead {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  margin-top: 4px;
+}

@@ -220,3 +220,21 @@ fn create_and_mark() {
     let g = vault::create_game(&e.vault, GameDef { id: String::new(), name: "R.E.P.O.".into(), steam_app_id: Some(3241660), install_dir: None, exe: None, accent: None, short: None, notes: None }).unwrap();
     assert_eq!(g.id, "r-e-p-o");
 }
+
+#[test]
+fn new_vault_placement() {
+    let t = tempfile::tempdir().unwrap();
+    let empty = t.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert_eq!(vault::new_vault_location(&empty), empty);
+    let busy = t.path().join("busy");
+    w(&busy.join("photo.jpg"), "x");
+    assert_eq!(vault::new_vault_location(&busy), busy.join("ModVault"));
+    let root = vault::new_vault_location(&busy.join("ModVault"));
+    vault::create(&root, "v").unwrap();
+    vault::add_starter_games(&root).unwrap();
+    assert_eq!(vault::find_vault_near(&busy), Some(busy.join("ModVault")));
+    let v = vault::load(&root).unwrap();
+    assert_eq!(v.games.len(), 3);
+    assert_eq!(v.game("repo").unwrap().def.steam_app_id, Some(3241660));
+}

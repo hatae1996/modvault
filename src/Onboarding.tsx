@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, isTauri, pickFolder, type FoundVault } from "./api";
 import type { Notify } from "./App";
+import { CreateVaultModal } from "./Modals";
 
 export function Onboarding({ error, onDone, notify }: { error: string | null; onDone: () => void; notify: Notify }) {
   const [found, setFound] = useState<FoundVault[] | null>(null);
-  const [name, setName] = useState("내 모드 금고");
+  const [createAt, setCreateAt] = useState<string | null>(null);
 
   const scan = async () => {
     setFound(null);
@@ -16,30 +17,22 @@ export function Onboarding({ error, onDone, notify }: { error: string | null; on
 
   const use = async (path: string) => {
     try {
-      await api.setVaultPath(path);
-      notify("ok", "모드 금고를 연결했어요", [path]);
-      onDone();
+      const r = await api.setVaultPath(path);
+      if (r.connected) {
+        notify("ok", "모드 금고를 연결했어요", [r.path]);
+        onDone();
+      } else {
+        setCreateAt(r.path);
+      }
     } catch (e) {
       notify("error", "연결하지 못했어요", [String(e)]);
     }
   };
 
   const choose = async () => {
-    const p = await pickFolder("모드 금고 폴더 선택");
+    const p = await pickFolder("외장하드나 금고 폴더 선택");
     if (p) use(p);
     else if (!isTauri) notify("info", "브라우저 데모에서는 폴더를 고를 수 없어요");
-  };
-
-  const create = async () => {
-    const p = await pickFolder("새 금고를 만들 폴더 선택 (예: E:\\ModVault)");
-    if (!p) return !isTauri && notify("info", "브라우저 데모에서는 폴더를 고를 수 없어요");
-    try {
-      await api.createVault(p, name.trim() || "내 모드 금고");
-      notify("ok", "새 모드 금고를 만들었어요", [p]);
-      onDone();
-    } catch (e) {
-      notify("error", "금고를 만들지 못했어요", [String(e)]);
-    }
   };
 
   return (
@@ -56,7 +49,10 @@ export function Onboarding({ error, onDone, notify }: { error: string | null; on
           <p className="muted">드라이브를 살펴보는 중…</p>
         ) : found.length === 0 ? (
           <p className="muted">
-            찾지 못했어요. 외장하드를 꽂았다면 <button className="link" onClick={scan}>다시 찾기</button>
+            아직 금고가 없어요. 외장하드를 꽂았다면{" "}
+            <button className="link" onClick={scan}>
+              다시 찾기
+            </button>
           </p>
         ) : (
           <ul className="found">
@@ -75,25 +71,28 @@ export function Onboarding({ error, onDone, notify }: { error: string | null; on
         )}
       </div>
 
-      <div className="ob-split">
-        <div className="ob-block">
-          <h2>금고 폴더가 이미 있어요</h2>
-          <p className="muted">vault.json이 들어 있는 폴더를 고르세요. GitHub에서 clone한 폴더도 돼요.</p>
-          <button className="btn" onClick={choose}>
-            폴더 선택
-          </button>
-        </div>
-        <div className="ob-block">
-          <h2>처음이에요</h2>
-          <label className="field">
-            <span>금고 이름</span>
-            <input value={name} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <button className="btn" onClick={create}>
-            새 금고 만들기
-          </button>
-        </div>
+      <div className="ob-block">
+        <h2>폴더 고르기</h2>
+        <p className="muted">
+          외장하드(예: <code>F:\</code>)나 금고로 쓸 폴더를 고르세요. 그 안에 금고가 있으면 바로 연결하고, 없으면 새 금고를 만들어요. 드라이브 맨 위를 고르면{" "}
+          <code>ModVault</code> 폴더를 새로 만들어서 그 안에 둬요.
+        </p>
+        <button className="btn primary" onClick={choose}>
+          폴더 고르기
+        </button>
       </div>
+
+      {createAt && (
+        <CreateVaultModal
+          path={createAt}
+          onClose={() => setCreateAt(null)}
+          onCreated={() => {
+            setCreateAt(null);
+            onDone();
+          }}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }
