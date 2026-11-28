@@ -98,12 +98,13 @@ export function Sidebar({ lib, git, selected, onSelect, onAddGame, onSettings, o
 }
 
 function GameItem({ g, active, onClick }: { g: GameView; active: boolean; onClick: () => void }) {
+  const [iconOk, setIconOk] = useState(true);
   const on = g.mods.filter(isOn).length;
   const attention = gameAttention(g);
   return (
     <button className={`game-item ${active ? "active" : ""}`} onClick={onClick} style={{ ["--accent" as string]: g.accent ?? DEFAULT_ACCENT }} aria-current={active}>
-      <span className="game-tile" aria-hidden="true">
-        {initials(g.name, g.short)}
+      <span className={`game-tile ${g.icon && iconOk ? "has-icon" : ""}`} aria-hidden="true">
+        {g.icon && iconOk ? <img src={g.icon} alt="" onError={() => setIconOk(false)} /> : initials(g.name, g.short)}
       </span>
       <span className="game-item-text">
         <span className="game-item-name">{g.name}</span>

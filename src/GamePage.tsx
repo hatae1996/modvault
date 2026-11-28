@@ -238,7 +238,7 @@ export function GamePage({ game, onRefresh, notify }: Props) {
 
 function Hero({ game, onChangePath, onResetPath, notify }: { game: GameView; onChangePath: () => void; onResetPath: () => void; notify: Notify }) {
   const [imgOk, setImgOk] = useState(true);
-  const art = game.cover ?? steamArt(game.steamAppId, "hero");
+  const art = game.cover ?? game.hero ?? steamArt(game.steamAppId, "hero");
   const inst = game.install;
   return (
     <header className="hero">

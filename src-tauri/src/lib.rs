@@ -67,6 +67,9 @@ struct GameView {
     notes: Option<String>,
     dir: PathBuf,
     cover: Option<String>,
+    /// Steam's own library icon and background art, read from the local Steam cache.
+    icon: Option<String>,
+    hero: Option<String>,
     errors: Vec<String>,
     install: Option<InstallView>,
     mods: Vec<ModView>,
@@ -167,6 +170,10 @@ async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
     if let Some(v) = &vault {
         for g in &v.games {
             let install = locate_game(&store, &g.def, &libs);
+            let art = match (&steam_root, g.def.steam_app_id) {
+                (Some(root), Some(id)) => steam::local_art(root, id),
+                _ => steam::SteamArt::default(),
+            };
             let roots = Roots::system(install.as_ref().map(|i| i.path.clone()));
             let applied = store.state.applied.get(&g.def.id);
             let mods = g
@@ -199,6 +206,8 @@ async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
                 notes: g.def.notes.clone(),
                 dir: g.dir.clone(),
                 cover: g.cover.as_deref().and_then(cover_data_url),
+                icon: art.icon.as_deref().and_then(cover_data_url),
+                hero: art.hero.as_deref().or(art.header.as_deref()).and_then(cover_data_url),
                 errors: g.errors.clone(),
                 workspace: install.as_ref().and_then(|i| workspace::scan(&i.path, g, &state.cache)),
                 install,

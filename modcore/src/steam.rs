@@ -171,3 +171,108 @@ mod tests {
         assert!(find_app(&libs, None, Some("REPO")).is_some());
     }
 }
+
+/// Artwork Steam already downloaded for the library (`appcache/librarycache`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SteamArt {
+    /// The small square icon shown in the Steam library list.
+    pub icon: Option<PathBuf>,
+    /// Wide background art of the game page.
+    pub hero: Option<PathBuf>,
+    pub header: Option<PathBuf>,
+}
+
+fn is_hash_name(stem: &str) -> bool {
+    stem.len() == 40 && stem.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Finds an app's icon/hero/header in Steam's library cache. Handles both the old flat layout
+/// (`<appid>_icon.jpg`, `<appid>_library_hero.jpg`) and the newer per-app folders
+/// (`<appid>/<hash>.jpg` for the icon, `library_hero.jpg` and `header.jpg` possibly in subfolders).
+pub fn local_art(steam_root: &Path, app_id: u32) -> SteamArt {
+    let cache = steam_root.join("appcache").join("librarycache");
+    let mut art = SteamArt::default();
+    let pick = |name: &str| Some(cache.join(name)).filter(|p| p.is_file());
+    art.icon = pick(&format!("{app_id}_icon.jpg"));
+    art.hero = pick(&format!("{app_id}_library_hero.jpg"));
+    art.header = pick(&format!("{app_id}_header.jpg")).or_else(|| pick(&format!("{app_id}_library_header.jpg")));
+
+    let dir = cache.join(app_id.to_string());
+    if !dir.is_dir() {
+        return art;
+    }
+    // (depth, size, path) of hash-named small images: the icon
+    let mut icons: Vec<(usize, u64, PathBuf)> = Vec::new();
+    let mut heroes: Vec<(u64, PathBuf)> = Vec::new();
+    let mut headers: Vec<(u64, PathBuf)> = Vec::new();
+    for e in walkdir::WalkDir::new(&dir).max_depth(3).into_iter().filter_map(|e| e.ok()) {
+        if !e.file_type().is_file() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+        let p = e.path().to_path_buf();
+        let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name);
+        let ext_ok = name.ends_with(".jpg") || name.ends_with(".png") || name.ends_with(".jpeg");
+        if !ext_ok || size == 0 {
+            continue;
+        }
+        if name == "library_hero.jpg" || name == "library_hero.png" {
+            heroes.push((size, p));
+        } else if name == "header.jpg" || name == "library_header.jpg" {
+            headers.push((size, p));
+        } else if is_hash_name(stem) && size < 200_000 {
+            icons.push((e.depth(), size, p));
+        }
+    }
+    icons.sort();
+    heroes.sort();
+    headers.sort();
+    if let Some((_, _, p)) = icons.into_iter().next() {
+        art.icon = Some(p);
+    }
+    if let Some((_, p)) = heroes.pop() {
+        art.hero = Some(p);
+    }
+    if let Some((_, p)) = headers.pop() {
+        art.header = Some(p);
+    }
+    art
+}
+
+#[cfg(test)]
+mod art_tests {
+    use super::*;
+
+    fn w(p: &Path, bytes: usize) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, vec![1u8; bytes]).unwrap();
+    }
+
+    #[test]
+    fn finds_art_in_new_layout() {
+        let t = tempfile::tempdir().unwrap();
+        let c = t.path().join("appcache/librarycache/3241660");
+        w(&c.join("0792bd657a88c95b72c337de40de3f80151557a1.jpg"), 1500);
+        w(&c.join("1ea445e044a2d5b09cfa8291350b63ebed6e5741/library_hero.jpg"), 300_000);
+        w(&c.join("46b4813ef1cd20664299c9e5de847f3579b44f2e/header.jpg"), 40_000);
+        w(&c.join("46b4813ef1cd20664299c9e5de847f3579b44f2e/logo.png"), 20_000);
+        w(&c.join("c74ee0230d40b4cd12fad898930f7c3687dc3a05/library_600x900.jpg"), 90_000);
+        let a = local_art(t.path(), 3241660);
+        assert!(a.icon.unwrap().ends_with("0792bd657a88c95b72c337de40de3f80151557a1.jpg"));
+        assert!(a.hero.unwrap().ends_with("library_hero.jpg"));
+        assert!(a.header.unwrap().ends_with("header.jpg"));
+        assert_eq!(local_art(t.path(), 1), SteamArt::default());
+    }
+
+    #[test]
+    fn finds_art_in_old_layout() {
+        let t = tempfile::tempdir().unwrap();
+        let c = t.path().join("appcache/librarycache");
+        w(&c.join("739630_icon.jpg"), 1200);
+        w(&c.join("739630_library_hero.jpg"), 200_000);
+        let a = local_art(t.path(), 739630);
+        assert!(a.icon.unwrap().ends_with("739630_icon.jpg"));
+        assert!(a.hero.is_some());
+    }
+}

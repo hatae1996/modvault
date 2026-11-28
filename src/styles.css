@@ -159,6 +159,16 @@ code {
   color: #fff;
   background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 85%, #fff 15%), color-mix(in srgb, var(--accent) 70%, #1a0b33 30%));
 }
+.game-tile.has-icon {
+  background: #0d0a14;
+  overflow: hidden;
+}
+.game-tile.has-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 .game-item.active .game-tile {
   box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 55%, transparent);
 }

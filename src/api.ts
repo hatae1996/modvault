@@ -73,6 +73,8 @@ export interface GameView {
   notes: string | null;
   dir: string;
   cover: string | null;
+  icon: string | null;
+  hero: string | null;
   errors: string[];
   install: InstallView | null;
   mods: ModView[];
