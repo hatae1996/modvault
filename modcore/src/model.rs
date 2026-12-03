@@ -133,6 +133,10 @@ pub struct ModManifest {
     /// Ids of other mods (same game) that must be applied first, e.g. ["bepinex"].
     #[serde(default)]
     pub requires: Vec<String>,
+    /// Ids of mods this one was merged from. Turning this on turns those off, and the app
+    /// offers to remove them from the vault.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
     /// Empty = `[{ "from": "files", "root": "game", "to": "" }]`.
     #[serde(default)]
     pub install: Vec<InstallRule>,

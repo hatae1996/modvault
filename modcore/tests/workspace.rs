@@ -140,3 +140,43 @@ fn rejects_bad_packages() {
     let sc = workspace::scan(&game_dir, g, &cache).unwrap();
     assert!(sc.mods.iter().find(|m| m.id == "wrongid").unwrap().error.is_some());
 }
+
+#[test]
+fn trash_and_removed_state() {
+    let t = tempfile::tempdir().unwrap();
+    let vroot = t.path().join("ModVault");
+    let game_dir = t.path().join("Game");
+    fs::create_dir_all(&game_dir).unwrap();
+    vault::create(&vroot, "금고").unwrap();
+    w(&vroot.join("games/g/game.json"), r#"{ "name": "G" }"#);
+    w(&vroot.join("games/g/mods/a/mod.json"), r#"{ "name": "A" }"#);
+    w(&vroot.join("games/g/mods/a/files/a.txt"), "a");
+    w(&vroot.join("games/g/mods/b/mod.json"), r#"{ "name": "B", "requires": ["a"] }"#);
+    w(&vroot.join("games/g/mods/b/files/b.txt"), "b");
+    w(&vroot.join("games/g/mods/ab/mod.json"), r#"{ "name": "AB", "replaces": ["a", "b"] }"#);
+    w(&vroot.join("games/g/mods/ab/files/ab.txt"), "ab");
+    let cache = HashCache::default();
+    let v = vault::load(&vroot).unwrap();
+    let g = v.game("g").unwrap();
+    assert_eq!(g.get_mod("ab").unwrap().manifest.replaces, vec!["a", "b"]);
+    assert_eq!(vault::dependents_of(g, "a").len(), 1);
+    let info = GameInfo { name: "G", game_dir: &game_dir, build: None, mods: vec![] };
+    workspace::prepare(&game_dir, g, &info, &cache).unwrap();
+
+    // delete b from the vault: moved to the trash, restorable
+    let dest = vault::trash_mod(&vroot, g, "b").unwrap();
+    assert!(dest.starts_with(vroot.join("_삭제한 모드").join("g")));
+    assert_eq!(r(&dest.join("files/b.txt")), "b");
+    let v = vault::load(&vroot).unwrap();
+    let g = v.game("g").unwrap();
+    assert!(g.get_mod("b").is_none());
+    assert_eq!(g.mods.len(), 2);
+    // the other PC's working copy of b now shows as removed, not as a new mod to upload
+    let sc = workspace::scan(&game_dir, g, &cache).unwrap();
+    assert_eq!(sc.mods.iter().find(|m| m.id == "b").unwrap().state, WsState::Removed);
+    workspace::remove_working_copy(&game_dir, "b").unwrap();
+    assert!(workspace::scan(&game_dir, g, &cache).unwrap().mods.iter().all(|m| m.id != "b"));
+    // deleting twice in the same minute still works
+    vault::trash_mod(&vroot, g, "a").unwrap();
+    assert!(vault::stamp(1_796_268_720).starts_with("2026-12-03_"));
+}

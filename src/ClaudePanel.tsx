@@ -47,6 +47,9 @@ export function ClaudePanel({ game, onRefresh, notify }: Props) {
   const upload = (m: WsMod) =>
     wrap(`up-${m.id}`, () => api.uploadWorkspaceMod(game.id, m.id), (msg) => [`${m.name}을 금고에 저장했어요`, [String(msg)]]);
 
+  const discard = (m: WsMod) =>
+    wrap(`discard-${m.id}`, () => api.discardWorkingCopy(game.id, m.id), () => [`${m.name} 작업본을 지웠어요`]);
+
   const reset = (m: WsMod) =>
     wrap(`reset-${m.id}`, () => api.resetWorkspaceMod(game.id, m.id), () => [`${m.name} 작업본을 금고 버전으로 바꿨어요`]);
 
@@ -107,6 +110,7 @@ export function ClaudePanel({ game, onRefresh, notify }: Props) {
                     {m.changelogTop ? `${m.changelogTop}, ` : ""}파일 {m.fileCount}개
                   </span>
                 )}
+                {m.state === "removed" && <span className="cp-warn">이 모드는 금고에서 삭제됐어요 (다른 PC에서 지웠을 수 있어요). 다시 쓰려면 금고의 _삭제한 모드 폴더에서 되살리세요.</span>}
                 {m.state === "conflict" && <span className="cp-warn">이 작업본을 만든 뒤에 금고도 바뀌었어요 (다른 PC에서 저장했을 수 있어요). 저장하면 금고 쪽 변경을 덮어써요.</span>}
               </div>
               <div className="cp-actions">
@@ -124,6 +128,11 @@ export function ClaudePanel({ game, onRefresh, notify }: Props) {
                       금고 버전으로 되돌리기
                     </button>
                   </>
+                )}
+                {m.state === "removed" && (
+                  <button className="btn small" disabled={busy !== null} onClick={() => discard(m)}>
+                    작업본 지우기
+                  </button>
                 )}
                 {m.state === "stale" && (
                   <button className="btn small" disabled={busy !== null} onClick={() => reset(m)}>
@@ -182,6 +191,7 @@ const STATE_LABEL: Record<WsMod["state"], string> = {
   conflict: "금고와 충돌",
   stale: "금고가 더 새로움",
   same: "같음",
+  removed: "금고에서 삭제됨",
 };
 
 function versionText(m: WsMod): string {

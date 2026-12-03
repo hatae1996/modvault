@@ -31,6 +31,7 @@ export interface ModView {
   gameVersion: string | null;
   gameBuild: string | null;
   requires: string[];
+  replaces: string[];
   changelog: ChangelogEntry[];
   dir: string;
   status: ModStatus;
@@ -45,7 +46,7 @@ export interface InstallView {
   exeFound: boolean | null;
 }
 
-export type WsState = "new" | "changed" | "conflict" | "stale" | "same";
+export type WsState = "new" | "changed" | "conflict" | "stale" | "same" | "removed";
 
 export interface WsMod {
   id: string;
@@ -79,6 +80,7 @@ export interface GameView {
   install: InstallView | null;
   mods: ModView[];
   workspace: Workspace | null;
+  orphans: { id: string; version: string; appliedAt: number; fileCount: number }[];
 }
 
 export interface Library {
@@ -193,6 +195,9 @@ export const api = {
   openPath: (path: string) => call<void>("open_path", { path }),
   launchGame: (appId: number) => call<void>("launch_game", { appId }),
   openUrl: (url: string) => call<void>("open_url", { url }),
+  deleteMod: (gameId: string, modId: string) => call<string>("delete_mod", { gameId, modId }),
+  removeOrphan: (gameId: string, modId: string) => call<ApplyReport>("remove_orphan", { gameId, modId }),
+  discardWorkingCopy: (gameId: string, modId: string) => call<void>("discard_working_copy", { gameId, modId }),
   getAchievements: (gameId: string) => call<AchievementsView>("get_achievements", { gameId }),
   saveIncomingGuides: (gameId: string) => call<number>("save_incoming_guides", { gameId }),
   gitStatus: () => call<GitStatus>("git_status"),

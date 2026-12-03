@@ -25,6 +25,7 @@ export function GamePage({ game, onRefresh, notify }: Props) {
   const [open, setOpen] = useState<string | null>(null);
   const [confirmOff, setConfirmOff] = useState<PendingOff | null>(null);
   const [newMod, setNewMod] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<ModView[] | null>(null);
   const accent = game.accent ?? DEFAULT_ACCENT;
   const byId = useMemo(() => new Map(game.mods.map((m) => [m.id, m])), [game.mods]);
   const busy = busyId !== null;
@@ -64,7 +65,10 @@ export function GamePage({ game, onRefresh, notify }: Props) {
         }
       }
       if (needed.length) notify("info", `필요한 모드도 같이 켜요: ${needed.map((d) => d.name).join(", ")}`);
-      run(m.id, [...needed.reverse().map((d) => d.id), m.id], []);
+      // a merged mod replaces its parts: turn those off in the same step
+      const replaced = m.replaces.map((r) => byId.get(r)).filter((x): x is ModView => !!x && isOn(x));
+      if (replaced.length) notify("info", `이 모드에 합쳐진 모드는 껐어요: ${replaced.map((x) => x.name).join(", ")}`);
+      run(m.id, [...needed.reverse().map((d) => d.id), m.id], replaced.map((x) => x.id), replaced.some((x) => x.status.state === "appliedUntracked"));
       return;
     }
     const off = new Set([m.id]);
@@ -83,6 +87,38 @@ export function GamePage({ game, onRefresh, notify }: Props) {
     const untracked = mods.filter((x) => x.status.state === "appliedUntracked");
     if (dependents.length || untracked.length) setConfirmOff({ mods, dependents, untracked });
     else run(m.id, [], [m.id]);
+  };
+
+  const deleteMods = async (mods: ModView[]) => {
+    setConfirmDelete(null);
+    setBusyId(mods[0].id);
+    const done: string[] = [];
+    try {
+      for (const m of mods) {
+        await api.deleteMod(game.id, m.id);
+        done.push(m.name);
+      }
+      notify("ok", `금고에서 ${done.length}개를 지웠어요`, [done.join(", "), "금고의 '_삭제한 모드' 폴더로 옮겨 뒀어요. 필요하면 다시 꺼내 쓸 수 있어요"]);
+    } catch (e) {
+      notify("error", done.length ? `${done.length}개만 지웠어요` : "지우지 못했어요", [String(e)]);
+    } finally {
+      setBusyId(null);
+      await onRefresh();
+    }
+  };
+
+  const removeOrphan = async (id: string) => {
+    setBusyId(`orphan-${id}`);
+    try {
+      const rep = await api.removeOrphan(game.id, id);
+      if (rep.errors.length) notify("error", "게임에서 빼지 못했어요", rep.errors);
+      else notify("ok", "게임에서 뺐어요", [id]);
+    } catch (e) {
+      notify("error", "게임에서 빼지 못했어요", [String(e)]);
+    } finally {
+      setBusyId(null);
+      await onRefresh();
+    }
   };
 
   const changeGamePath = async () => {
@@ -189,14 +225,61 @@ export function GamePage({ game, onRefresh, notify }: Props) {
                     onExpand={() => setOpen(open === m.id ? null : m.id)}
                     byId={byId}
                     claudeBusy={claudeBusy.has(m.id)}
+                    mergedParts={m.replaces.map((r) => byId.get(r)).filter((x): x is ModView => !!x)}
+                    onDelete={() => setConfirmDelete([m])}
+                    onCleanup={(parts) => setConfirmDelete(parts)}
                     onRefresh={onRefresh}
                     notify={notify}
                   />
                 ))}
               </ul>
             )}
+
+            {game.orphans.length > 0 && (
+              <div className="orphans">
+                <h3>금고에서 삭제된 모드</h3>
+                <p>금고에서는 지워졌지만 이 PC의 게임에는 아직 들어 있어요 (다른 PC에서 지웠을 수 있어요). 빼면 원래 게임 파일로 돌아가요.</p>
+                <ul className="mod-list">
+                  {game.orphans.map((o) => (
+                    <li key={o.id} className="mod is-off">
+                      <div className="mod-main">
+                        <div className="mod-text">
+                          <div className="mod-title-line">
+                            <span className="mod-name">{o.id}</span>
+                            <span className="mod-version num">v{o.version}</span>
+                          </div>
+                          <p className="mod-desc">파일 {o.fileCount}개, {ago(o.appliedAt)} 이 PC에 켬</p>
+                        </div>
+                        <button className="btn small" disabled={busy || !game.install} onClick={() => removeOrphan(o.id)}>
+                          {busyId === `orphan-${o.id}` ? "빼는 중…" : "게임에서 빼기"}
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </section>
         </>
+      )}
+
+      {confirmDelete && (
+        <ConfirmModal
+          title={confirmDelete.length > 1 ? `모드 ${confirmDelete.length}개를 금고에서 지울까요?` : "금고에서 지울까요?"}
+          confirmLabel="금고에서 지우기"
+          danger
+          onCancel={() => setConfirmDelete(null)}
+          onConfirm={() => deleteMods(confirmDelete)}
+        >
+          <p>
+            금고에서 뺄 모드: <b>{confirmDelete.map((m) => m.name).join(", ")}</b>
+          </p>
+          {confirmDelete.some(isOn) && <p>이 PC에서 켜져 있는 모드는 먼저 끄고(게임 원본으로 되돌리고) 금고에서 빼요.</p>}
+          <p>
+            지운 모드는 바로 사라지지 않고 금고 안 <code>_삭제한 모드</code> 폴더로 옮겨져요. 다시 쓰고 싶으면 그 폴더를 <code>games/{game.id}/mods</code>로 옮기면 돼요.
+          </p>
+          <p>다른 PC에 이 모드가 켜져 있으면, 그 PC의 앱에 "금고에서 삭제된 모드"로 보이고 버튼 하나로 뺄 수 있어요.</p>
+        </ConfirmModal>
       )}
 
       {confirmOff && (
@@ -325,11 +408,16 @@ interface RowProps {
   onExpand: () => void;
   byId: Map<string, ModView>;
   claudeBusy: boolean;
+  /** mods this one was merged from that are still in the vault */
+  mergedParts: ModView[];
+  onDelete: () => void;
+  onCleanup: (parts: ModView[]) => void;
   onRefresh: () => Promise<void> | void;
   notify: Notify;
 }
 
-function ModRow({ m, game, working, disabled, canUpdate, expanded, onToggle, onUpdate, onExpand, byId, claudeBusy, onRefresh, notify }: RowProps) {
+function ModRow(props: RowProps) {
+  const { m, game, working, disabled, canUpdate, expanded, onToggle, onUpdate, onExpand, byId, claudeBusy, mergedParts, onDelete, onCleanup, onRefresh, notify } = props;
   const s = m.status;
   const on = isOn(m);
   const mismatch = on && buildMismatch(m, game);
@@ -384,6 +472,14 @@ function ModRow({ m, game, working, disabled, canUpdate, expanded, onToggle, onU
               </span>
             )}
             {m.requires.length > 0 && <span className="badge plain">필요: {m.requires.map((r) => byId.get(r)?.name ?? r).join(", ")}</span>}
+            {mergedParts.length > 0 && (
+              <span className="badge merge">
+                합쳐진 모드가 아직 금고에 있어요: {mergedParts.map((x) => x.name).join(", ")}{" "}
+                <button className="link inline" disabled={disabled} onClick={() => onCleanup(mergedParts)}>
+                  금고에서 정리
+                </button>
+              </span>
+            )}
             {s.error && <span className="badge bad">{s.error}</span>}
           </div>
         </div>
@@ -466,6 +562,10 @@ function ModRow({ m, game, working, disabled, canUpdate, expanded, onToggle, onU
                 지금 빌드에서 동작 확인함
               </button>
             )}
+            <span className="spacer" />
+            <button className="btn small danger-ghost" disabled={disabled} onClick={onDelete}>
+              금고에서 삭제
+            </button>
           </div>
         </div>
       )}

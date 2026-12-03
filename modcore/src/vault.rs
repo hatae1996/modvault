@@ -374,6 +374,7 @@ pub fn create_mod(game: &VaultGame, name: &str, id: &str) -> Result<VaultMod> {
         game_version: None,
         game_build: None,
         requires: vec![],
+        replaces: vec![],
         install: vec![InstallRule::default()],
         changelog: vec![ChangelogEntry { version: "0.1.0".into(), date: None, notes: "처음 만듦".into() }],
     };
@@ -389,4 +390,46 @@ pub fn set_manifest_field(m: &VaultMod, key: &str, value: serde_json::Value) -> 
         obj.insert(key.to_string(), value);
     }
     write_json(&p, &v)
+}
+
+pub const TRASH_DIR: &str = "_삭제한 모드";
+
+/// "2026-12-03_1152" (UTC+9, the user's clock) for folder names.
+pub fn stamp(unix: i64) -> String {
+    let t = unix + 9 * 3600;
+    let days = t.div_euclid(86_400);
+    let secs = t.rem_euclid(86_400);
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}_{:02}{:02}", secs / 3600, secs % 3600 / 60)
+}
+
+/// Mods in this game that list `mod_id` in `requires` (they'd break without it).
+pub fn dependents_of<'a>(game: &'a VaultGame, mod_id: &str) -> Vec<&'a VaultMod> {
+    game.mods.iter().filter(|m| m.manifest.id != mod_id && m.manifest.requires.iter().any(|r| r == mod_id)).collect()
+}
+
+/// Moves a mod out of the vault into `_삭제한 모드/<game>/<mod>_<date>/` (restorable by moving it back).
+pub fn trash_mod(vault_root: &Path, game: &VaultGame, mod_id: &str) -> Result<PathBuf> {
+    let m = game.get_mod(mod_id).ok_or_else(|| Error::Invalid(format!("금고에 '{mod_id}' 모드가 없어요")))?;
+    let dir_name = m.dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| mod_id.to_string());
+    let parent = vault_root.join(TRASH_DIR).join(&game.def.id);
+    fs::create_dir_all(&parent).map_err(|e| Error::io(&parent, e))?;
+    let base = format!("{dir_name}_{}", stamp(crate::state::now()));
+    let mut dest = parent.join(&base);
+    let mut n = 2;
+    while dest.exists() {
+        dest = parent.join(format!("{base}_{n}"));
+        n += 1;
+    }
+    fs::rename(&m.dir, &dest).map_err(|e| Error::io(&m.dir, e))?;
+    Ok(dest)
 }

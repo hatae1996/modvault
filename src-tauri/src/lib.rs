@@ -75,6 +75,17 @@ struct GameView {
     install: Option<InstallView>,
     mods: Vec<ModView>,
     workspace: Option<Workspace>,
+    /// Applied on this PC but no longer in the vault (deleted, e.g. on the other PC).
+    orphans: Vec<OrphanView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OrphanView {
+    id: String,
+    version: String,
+    applied_at: i64,
+    file_count: usize,
 }
 
 #[derive(Serialize)]
@@ -88,6 +99,7 @@ struct ModView {
     game_version: Option<String>,
     game_build: Option<String>,
     requires: Vec<String>,
+    replaces: Vec<String>,
     changelog: Vec<ChangelogEntry>,
     dir: PathBuf,
     status: ModStatus,
@@ -192,6 +204,7 @@ async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
                         game_version: mf.game_version.clone(),
                         game_build: mf.game_build.clone(),
                         requires: mf.requires.clone(),
+                        replaces: mf.replaces.clone(),
                         changelog: mf.changelog.clone(),
                         dir: m.dir.clone(),
                         status: engine::mod_status(m, &roots, rec, &state.cache),
@@ -211,6 +224,14 @@ async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
                 hero: art.hero.as_deref().or(art.header.as_deref()).and_then(cover_data_url),
                 errors: g.errors.clone(),
                 workspace: install.as_ref().and_then(|i| workspace::scan(&i.path, g, &state.cache)),
+                orphans: applied
+                    .map(|a| {
+                        a.iter()
+                            .filter(|(id, _)| g.get_mod(id).is_none())
+                            .map(|(id, r)| OrphanView { id: id.clone(), version: r.version.clone(), applied_at: r.applied_at, file_count: r.files.len() })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 install,
                 mods,
             });
@@ -490,6 +511,83 @@ async fn git_init(state: State<'_, AppState>, remote: Option<String>) -> CmdResu
     git::init(&v.root, remote.as_deref()).map_err(err)
 }
 
+/// Removes a mod from the vault: turns it off on this PC first (originals restored), then moves
+/// its folder to the vault's `_삭제한 모드` folder, and drops the Claude working copy.
+#[tauri::command]
+async fn delete_mod(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<String> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let m = game.get_mod(&mod_id).ok_or("금고에 이 모드가 없어요")?;
+    let deps: Vec<String> = vault::dependents_of(game, &mod_id).iter().map(|d| d.manifest.name.clone()).collect();
+    if !deps.is_empty() {
+        return Err(format!("{}가 이 모드를 필요로 해서 지울 수 없어요. 그 모드를 먼저 지우거나 mod.json의 requires를 고쳐 주세요", deps.join(", ")));
+    }
+    let (_, libs) = steam_libraries(&store);
+    let install = locate_game(&store, &game.def, &libs);
+    if let Some(inst) = &install {
+        let roots = Roots::system(Some(inst.path.clone()));
+        let rec = store.state.applied.get(&game_id).and_then(|a| a.get(&mod_id));
+        let on = engine::mod_status(m, &roots, rec, &state.cache).is_on();
+        if on {
+            let ctx = Ctx { game, roots: &roots, cache: &state.cache, backup_dir: store.backup_root().join(&game_id), game_build: inst.build_id.clone() };
+            let mut applied = store.state.applied.get(&game_id).cloned().unwrap_or_default();
+            let req = ChangeRequest { enable: vec![], disable: vec![mod_id.clone()], allow_untracked_removal: true };
+            let mut persist = |a: &modcore::state::GameApplied| -> modcore::Result<()> {
+                store.state.applied.insert(game_id.clone(), a.clone());
+                store.save()
+            };
+            let rep = engine::apply_changes(&ctx, &mut applied, &req, &mut persist).map_err(err)?;
+            if !rep.errors.is_empty() {
+                return Err(format!("게임에서 먼저 끄지 못해서 지우지 않았어요: {}", rep.errors.join(" / ")));
+            }
+        }
+    } else if store.state.applied.get(&game_id).is_some_and(|a| a.contains_key(&mod_id)) {
+        return Err("이 PC에 켜져 있는데 게임 폴더를 찾지 못했어요. 게임 경로를 먼저 지정해 주세요".into());
+    }
+    let dest = vault::trash_mod(&vault.root, game, &mod_id).map_err(err)?;
+    if let Some(inst) = &install {
+        let _ = workspace::remove_working_copy(&inst.path, &mod_id);
+        let vault = vault::load(&vault.root).map_err(err)?;
+        if let Some(g) = vault.game(&game_id) {
+            if workspace::ws_dir(&inst.path).is_dir() {
+                let _ = write_workspace(&store, g, inst, &state.cache);
+            }
+        }
+    }
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// Drops a Claude working copy (used for mods that were deleted from the vault).
+#[tauri::command]
+async fn discard_working_copy(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<()> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let (_, libs) = steam_libraries(&store);
+    let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
+    workspace::remove_working_copy(&install.path, &mod_id).map_err(err)
+}
+
+/// Takes a mod that was deleted from the vault out of this PC's game folder (restores originals).
+#[tauri::command]
+async fn remove_orphan(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<ApplyReport> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let (_, libs) = steam_libraries(&store);
+    let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
+    let roots = Roots::system(Some(install.path.clone()));
+    let ctx = Ctx { game, roots: &roots, cache: &state.cache, backup_dir: store.backup_root().join(&game_id), game_build: install.build_id.clone() };
+    let mut applied = store.state.applied.get(&game_id).cloned().unwrap_or_default();
+    let req = ChangeRequest { enable: vec![], disable: vec![mod_id], allow_untracked_removal: false };
+    let mut persist = |a: &modcore::state::GameApplied| -> modcore::Result<()> {
+        store.state.applied.insert(game_id.clone(), a.clone());
+        store.save()
+    };
+    engine::apply_changes(&ctx, &mut applied, &req, &mut persist).map_err(err)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AchievementsView {
@@ -621,6 +719,9 @@ pub fn run() {
             upload_workspace_mod,
             reset_workspace_mod,
             get_achievements,
+            delete_mod,
+            remove_orphan,
+            discard_working_copy,
             save_incoming_guides
         ])
         .run(tauri::generate_context!())

@@ -29,6 +29,7 @@ function mod(p: Partial<ModView> & { id: string; name: string }): ModView {
     gameVersion: null,
     gameBuild: null,
     requires: [],
+    replaces: [],
     changelog: [],
     dir: `E:\\ModVault\\games\\…\\mods\\${p.id}`,
     status: status({}),
@@ -51,6 +52,7 @@ const lib: Library = {
       notes: "공식 모드 지원이 없는 게임이에요. 모드를 켠 채 다른 사람의 공개 방에 들어가지 않도록 주의하세요.",
       dir: "E:\\ModVault\\games\\phasmophobia",
       workspace: null,
+      orphans: [],
       cover: null,
       icon: null,
       hero: null,
@@ -89,6 +91,7 @@ const lib: Library = {
       short: "RP",
       notes: null,
       dir: "E:\\ModVault\\games\\repo",
+      orphans: [{ id: "old-hud", version: "0.9.0", appliedAt: now() - 15 * DAY, fileCount: 2 }],
       workspace: {
         path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\REPO\\_ModVault",
         originals: 0,
@@ -115,6 +118,7 @@ const lib: Library = {
         mod({
           id: "team-hud",
           name: "팀 체력 HUD",
+          replaces: ["shop-korean"],
           version: "1.2.0",
           description: "화면 왼쪽에 팀원 체력과 들고 있는 물건 가격을 보여줘요.",
           requires: ["bepinex"],
@@ -145,6 +149,7 @@ const lib: Library = {
       short: "RK",
       notes: null,
       dir: "E:\\ModVault\\games\\reka",
+      orphans: [],
       workspace: {
         path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\REKA\\_ModVault",
         originals: 2,
@@ -281,6 +286,16 @@ export async function demoInvoke<T>(cmd: string, args: Record<string, unknown>):
         incoming: 1,
         workspace: true,
       });
+    }
+    case "delete_mod": {
+      const g = lib.games.find((x) => x.id === args.gameId)!;
+      g.mods = g.mods.filter((x) => x.id !== args.modId);
+      return out("E:\\ModVault\\_삭제한 모드");
+    }
+    case "remove_orphan": {
+      const g = lib.games.find((x) => x.id === args.gameId)!;
+      g.orphans = g.orphans.filter((x) => x.id !== args.modId);
+      return out({ log: ["껐어요"], errors: [] });
     }
     case "save_incoming_guides":
       return out(1);

@@ -892,6 +892,10 @@ code {
   background: rgba(255, 92, 138, 0.15);
   color: #ff9ab6;
 }
+.cp-state.removed {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+}
 .cp-state.stale {
   background: rgba(92, 200, 255, 0.13);
   color: var(--info);
@@ -1481,4 +1485,36 @@ code {
 }
 .ach-list.extra .ach-item {
   opacity: 0.6;
+}
+
+.btn.danger-ghost {
+  background: transparent;
+  border-color: rgba(255, 92, 138, 0.35);
+  color: #ff8fae;
+}
+.btn.danger-ghost:hover:not(:disabled) {
+  background: rgba(255, 92, 138, 0.12);
+}
+.details-actions .spacer {
+  flex: 1;
+}
+.badge.merge {
+  background: rgba(224, 64, 251, 0.12);
+  color: #f2a6ff;
+}
+.link.inline {
+  font-size: 12px;
+  margin-left: 2px;
+}
+.orphans {
+  margin-top: 22px;
+}
+.orphans h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.orphans > p {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12.5px;
 }

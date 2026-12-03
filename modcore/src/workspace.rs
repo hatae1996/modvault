@@ -45,6 +45,8 @@ pub enum WsState {
     Stale,
     /// Same as the vault.
     Same,
+    /// Came from the vault, but the mod was deleted from the vault since (e.g. on the other PC).
+    Removed,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -124,7 +126,9 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn state_of(wdir: &Path, vm: Option<&VaultMod>, cache: &HashCache) -> Result<WsState> {
-    let Some(vm) = vm else { return Ok(WsState::New) };
+    let Some(vm) = vm else {
+        return Ok(if read_base(wdir).is_some() { WsState::Removed } else { WsState::New });
+    };
     let work = package_hash(wdir, cache)?;
     let vault = package_hash(&vm.dir, cache)?;
     if work == vault {
@@ -240,6 +244,15 @@ pub fn refresh_from_vault(wdir: &Path, vm: &VaultMod, cache: &HashCache) -> Resu
     write_base(wdir, package_hash(&vm.dir, cache)?, &vm.manifest.version)
 }
 
+/// Deletes a mod's working copy from the game folder's `_ModVault/mods/`.
+pub fn remove_working_copy(game_dir: &Path, mod_id: &str) -> Result<()> {
+    let wdir = ws_dir(game_dir).join("mods").join(mod_id);
+    if wdir.exists() {
+        fs::remove_dir_all(&wdir).map_err(|e| Error::io(&wdir, e))?;
+    }
+    Ok(())
+}
+
 /// Saves a working copy into the vault (`games/<game>/mods/<id>/`), replacing what was there.
 pub fn upload(game_dir: &Path, game: &VaultGame, mod_id: &str, cache: &HashCache) -> Result<String> {
     let wdir = ws_dir(game_dir).join("mods").join(mod_id);
@@ -345,6 +358,14 @@ fn claude_md(info: &GameInfo) -> String {
 - 버전 규칙: 번역 추가나 버그 수정은 끝자리(1.0.0 → 1.0.1), 기능 추가는 가운데 자리(1.0.0 → 1.1.0)
 - `gameBuild`는 적지 마. 사용자가 앱에서 "지금 빌드에서 동작 확인함"으로 기록해.
 
+## 모드 합치기
+
+여러 모드를 하나로 합칠 때는 기존 모드 폴더를 고치거나 지우지 말고:
+
+1. 새 폴더 `_ModVault/mods/<새 id>/`를 만들어 합친 결과를 넣어.
+2. `mod.json`에 `"replaces": ["합쳐진 모드 id", ...]`를 적어. 다른 모드가 기존 모드를 `requires`로 쓰고 있었다면 그 모드의 `requires`도 새 id로 바꿔 줘.
+3. 사용자에게 알려 줘: "앱에서 새 모드를 금고에 저장하고 켜면 합쳐진 모드들은 자동으로 꺼져요. 그다음 새 모드의 '합쳐진 모드 금고에서 정리'를 누르면 돼요."
+
 ## 도전과제 공략 (사용자가 부탁할 때)
 
 사용자가 ModVault 앱의 "Claude에게 공략 요청"으로 남은 도전과제 목록을 보내면:
@@ -378,7 +399,7 @@ fn claude_md(info: &GameInfo) -> String {
 
 - `mods/*/.modvault-base.json`을 고치거나 지우지 마 (앱이 쓰는 파일이야).
 - `files/` 안에 `_ModVault` 폴더를 넣지 마.
-- 두 모드가 같은 게임 파일을 덮어쓰게 만들지 마. 겹치면 한 모드로 합쳐.
+- 두 모드가 같은 게임 파일을 덮어쓰게 만들지 마. 겹치면 한 모드로 합쳐 (아래 "모드 합치기").
 - 이 `CLAUDE.md`는 앱이 다시 만들 때 덮어써지니까 고치지 마.
 "#,
         name = info.name,
