@@ -16,6 +16,8 @@ pub struct SteamApp {
     pub size_on_disk: Option<u64>,
     /// false while Steam is still downloading / updating.
     pub fully_installed: bool,
+    /// DLC app ids whose content is installed (so the account owns them).
+    pub installed_dlc: Vec<u32>,
 }
 
 /// Steam install folder: registry on Windows, common paths elsewhere.
@@ -108,6 +110,10 @@ pub fn find_app(libraries: &[PathBuf], app_id: Option<u32>, install_dir_hint: Op
                 continue;
             }
             let flags: u32 = st.str("StateFlags").and_then(|s| s.parse().ok()).unwrap_or(4);
+            let installed_dlc = st
+                .get("InstalledDepots")
+                .map(|d| d.entries().iter().filter_map(|(_, dep)| dep.str("dlcappid")?.parse().ok()).collect())
+                .unwrap_or_default();
             return Some(SteamApp {
                 path,
                 install_dir: dir.to_string(),
@@ -115,6 +121,7 @@ pub fn find_app(libraries: &[PathBuf], app_id: Option<u32>, install_dir_hint: Op
                 last_updated: st.str("LastUpdated").and_then(|s| s.parse().ok()),
                 size_on_disk: st.str("SizeOnDisk").and_then(|s| s.parse().ok()),
                 fully_installed: flags & 4 != 0 && flags & 2 == 0,
+                installed_dlc,
             });
         }
     }
@@ -129,6 +136,7 @@ pub fn find_app(libraries: &[PathBuf], app_id: Option<u32>, install_dir_hint: Op
                     last_updated: None,
                     size_on_disk: None,
                     fully_installed: true,
+                    installed_dlc: vec![],
                 });
             }
         }
@@ -158,7 +166,7 @@ mod tests {
         .unwrap();
         fs::write(
             lib2.join("steamapps/appmanifest_3241660.acf"),
-            "\"AppState\" { \"installdir\" \"REPO\" \"buildid\" \"777\" \"StateFlags\" \"4\" \"LastUpdated\" \"1700000000\" }",
+            "\"AppState\" { \"installdir\" \"REPO\" \"buildid\" \"777\" \"StateFlags\" \"4\" \"LastUpdated\" \"1700000000\" \"InstalledDepots\" { \"3241661\" { \"manifest\" \"1\" } \"3241662\" { \"manifest\" \"2\" \"dlcappid\" \"3241670\" } } }",
         )
         .unwrap();
         let libs = library_folders(&steam);
@@ -166,6 +174,7 @@ mod tests {
         let app = find_app(&libs, Some(3241660), None).unwrap();
         assert_eq!(app.build_id.as_deref(), Some("777"));
         assert!(app.fully_installed);
+        assert_eq!(app.installed_dlc, vec![3241670]);
         assert!(app.path.ends_with("REPO"));
         assert!(find_app(&libs, Some(1), None).is_none());
         assert!(find_app(&libs, None, Some("REPO")).is_some());

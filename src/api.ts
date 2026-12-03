@@ -137,6 +137,9 @@ export interface Achievement {
   iconGrayUrl: string | null;
   unlocked: boolean;
   unlockedAt: number | null;
+  group: string | null;
+  dlcAppId: number | null;
+  counted: boolean;
 }
 
 export interface Guide {
@@ -155,6 +158,8 @@ export interface GuideFile {
 
 export interface AchievementsView {
   available: boolean;
+  steamUnlocked: number | null;
+  steamTotal: number | null;
   reason: string | null;
   progressKnown: boolean;
   items: Achievement[];

@@ -14,6 +14,7 @@ export function AchievementsTab({ game, notify }: Props) {
   const [filter, setFilter] = useState<"left" | "all">("left");
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [showExtra, setShowExtra] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -30,11 +31,16 @@ export function AchievementsTab({ game, notify }: Props) {
     load();
   }, [load]);
 
-  const items = view?.items ?? [];
+  const all = view?.items ?? [];
+  // like Steam: DLC sets you don't own aren't counted
+  const items = useMemo(() => all.filter((a) => a.counted), [all]);
+  const extra = useMemo(() => all.filter((a) => !a.counted), [all]);
   const left = useMemo(() => items.filter((a) => !a.unlocked), [items]);
-  const done = items.length - left.length;
+  const doneCount = view?.steamUnlocked ?? items.length - left.length;
+  const totalCount = view?.steamTotal ?? items.length;
   const guides = view?.guides?.items ?? {};
   const shown = filter === "left" ? left : [...left, ...items.filter((a) => a.unlocked)];
+  const extraSets = [...new Set(extra.map((a) => a.group ?? "DLC"))];
   const guidedLeft = left.filter((a) => guides[a.apiName]).length;
 
   const requestGuides = async () => {
@@ -102,12 +108,12 @@ export function AchievementsTab({ game, notify }: Props) {
           <header className="ach-head">
             <div className="ach-progress">
               <div className="ach-count">
-                <b className="num">{view.progressKnown ? done : "?"}</b>
-                <span className="muted num"> / {items.length} 달성</span>
-                {view.progressKnown && <span className="ach-pct num">{Math.round((done / Math.max(items.length, 1)) * 100)}%</span>}
+                <b className="num">{view.progressKnown ? doneCount : "?"}</b>
+                <span className="muted num"> / {totalCount} 달성</span>
+                {view.progressKnown && <span className="ach-pct num">{Math.round((doneCount / Math.max(totalCount, 1)) * 100)}%</span>}
               </div>
               <div className="bar" aria-hidden="true">
-                <span style={{ width: `${view.progressKnown ? (done / Math.max(items.length, 1)) * 100 : 0}%` }} />
+                <span style={{ width: `${view.progressKnown ? (doneCount / Math.max(totalCount, 1)) * 100 : 0}%` }} />
               </div>
               <span className="muted ach-sub">
                 남은 도전과제 {left.length}개 중 공략 있는 것 {guidedLeft}개
@@ -156,6 +162,15 @@ export function AchievementsTab({ game, notify }: Props) {
             </button>
           </div>
 
+          {extra.length > 0 && (
+            <p className="ach-extra">
+              가지고 있지 않은 DLC({extraSets.join(", ")})의 도전과제 {extra.length}개는 Steam처럼 세지 않았어요.{" "}
+              <button className="link" onClick={() => setShowExtra(!showExtra)}>
+                {showExtra ? "숨기기" : "보기"}
+              </button>
+            </p>
+          )}
+
           {shown.length === 0 ? (
             <div className="mods-empty">
               <p>모든 도전과제를 달성했어요.</p>
@@ -172,6 +187,17 @@ export function AchievementsTab({ game, notify }: Props) {
                 />
               ))}
             </ul>
+          )}
+
+          {showExtra && extra.length > 0 && (
+            <>
+              <h3 className="ach-section">가지고 있지 않은 DLC 도전과제</h3>
+              <ul className="ach-list extra">
+                {extra.map((a) => (
+                  <AchievementRow key={a.apiName} a={a} g={guides[a.apiName]} revealed={revealed.has(a.apiName)} onReveal={() => setRevealed(new Set(revealed).add(a.apiName))} />
+                ))}
+              </ul>
+            </>
           )}
         </>
       )}
@@ -192,6 +218,7 @@ function AchievementRow({ a, g, revealed, onReveal }: { a: Achievement; g?: Guid
         <div className="ach-title">
           <b>{secret ? "숨겨진 도전과제" : a.name}</b>
           {a.unlocked && a.unlockedAt && <span className="muted num">{date(a.unlockedAt)} 달성</span>}
+          {a.group && <span className="badge plain">{a.group}</span>}
           {!a.unlocked && g?.missable && <span className="badge bad">놓치면 다시 못 함</span>}
           {!a.unlocked && g?.difficulty && <span className="badge plain-strong">{g.difficulty}</span>}
         </div>

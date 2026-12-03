@@ -495,6 +495,8 @@ async fn git_init(state: State<'_, AppState>, remote: Option<String>) -> CmdResu
 struct AchievementsView {
     /// false: no achievements to show; `reason` says why
     available: bool,
+    steam_unlocked: Option<u32>,
+    steam_total: Option<u32>,
     reason: Option<String>,
     progress_known: bool,
     items: Vec<Achievement>,
@@ -524,6 +526,8 @@ async fn get_achievements(state: State<'_, AppState>, game_id: String) -> CmdRes
     let (vault_file, ws_file) = guide_paths(&store, game, &libs);
     let mut view = AchievementsView {
         available: false,
+        steam_unlocked: None,
+        steam_total: None,
         reason: None,
         progress_known: false,
         items: vec![],
@@ -551,11 +555,16 @@ async fn get_achievements(state: State<'_, AppState>, game_id: String) -> CmdRes
         });
         return Ok(view);
     };
-    match achievements::read(&root, app_id) {
+    let owned_dlc: std::collections::HashSet<u32> = steam::find_app(&libs, Some(app_id), game.def.install_dir.as_deref())
+        .map(|a| a.installed_dlc.into_iter().collect())
+        .unwrap_or_default();
+    match achievements::read(&root, app_id, &owned_dlc) {
         Ok(list) if list.items.is_empty() => view.reason = Some("이 게임에는 Steam 도전과제가 없어요".into()),
         Ok(list) => {
             view.available = true;
             view.progress_known = list.progress_known;
+            view.steam_unlocked = list.steam_unlocked;
+            view.steam_total = list.steam_total;
             view.items = list.items;
         }
         Err(_) => {

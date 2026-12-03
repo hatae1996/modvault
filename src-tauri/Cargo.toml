@@ -1,6 +1,6 @@
 [package]
 name = "modvault"
-version = "0.2.0"
+version = "0.2.1"
 description = "내 게임 모드를 PC 여러 대에서 똑같이 관리하는 앱"
 edition = "2021"
 

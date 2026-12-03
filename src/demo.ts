@@ -249,15 +249,18 @@ export async function demoInvoke<T>(cmd: string, args: Record<string, unknown>):
     }
     case "get_achievements": {
       const ic = null;
-      const items = [
-        { apiName: "ESCAPE_1", name: "첫 탈출", description: "탈출 지점에서 처음으로 탈출하세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: true, unlockedAt: now() - 40 * DAY },
-        { apiName: "LOOT_100K", name: "부자 아저씨", description: "한 판에 $100K 이상을 모으세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: true, unlockedAt: now() - 12 * DAY },
-        { apiName: "NO_DAMAGE", name: "흠집 하나 없이", description: "물건을 하나도 망가뜨리지 않고 한 레벨을 끝내세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null },
-        { apiName: "TOKEN_ALL", name: "수집가", description: "모든 꾸미기 아이템을 모으세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null },
-        { apiName: "SECRET_DUCK", name: "오리의 복수", description: "", hidden: true, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null },
+      const items: import("./api").Achievement[] = [
+        { apiName: "ESCAPE_1", name: "첫 탈출", description: "탈출 지점에서 처음으로 탈출하세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: true, unlockedAt: now() - 40 * DAY, group: null, dlcAppId: null, counted: true },
+        { apiName: "LOOT_100K", name: "부자 아저씨", description: "한 판에 $100K 이상을 모으세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: true, unlockedAt: now() - 12 * DAY, group: null, dlcAppId: null, counted: true },
+        { apiName: "NO_DAMAGE", name: "흠집 하나 없이", description: "물건을 하나도 망가뜨리지 않고 한 레벨을 끝내세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null, group: null, dlcAppId: null, counted: true },
+        { apiName: "TOKEN_ALL", name: "수집가", description: "모든 꾸미기 아이템을 모으세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null, group: null, dlcAppId: null, counted: true },
+        { apiName: "SECRET_DUCK", name: "오리의 복수", description: "", hidden: true, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null, group: null, dlcAppId: null, counted: true },
       ];
+      items.push({ apiName: "DLC_1", name: "심해의 손님", description: "DLC 지역에 도착하세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null, group: "The Pale Reach", dlcAppId: 2079550, counted: false });
       return out({
         available: true,
+        steamUnlocked: null,
+        steamTotal: null,
         reason: null,
         progressKnown: true,
         items,

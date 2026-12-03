@@ -126,6 +126,11 @@ pub struct Achievement {
     pub icon_gray_url: Option<String>,
     pub unlocked: bool,
     pub unlocked_at: Option<i64>,
+    /// Achievement set name (a DLC's name, for DLC achievements).
+    pub group: Option<String>,
+    pub dlc_app_id: Option<u32>,
+    /// false: belongs to a DLC this account doesn't seem to own, so Steam doesn't count it.
+    pub counted: bool,
     #[serde(skip)]
     stat: String,
     #[serde(skip)]
@@ -139,6 +144,9 @@ pub struct AchievementList {
     /// false when the progress file couldn't be found/read (everything then shows as not unlocked).
     pub progress_known: bool,
     pub progress_file: Option<PathBuf>,
+    /// Steam's own count from its library cache (achievement_progress.json), when available.
+    pub steam_unlocked: Option<u32>,
+    pub steam_total: Option<u32>,
 }
 
 /// Picks the localized text: Korean first, then English, then anything.
@@ -181,6 +189,18 @@ pub fn read_schema(steam_root: &Path, app_id: u32) -> Result<Vec<Achievement>> {
         .get(&app_id.to_string())
         .or_else(|| root.entries().iter().map(|(_, v)| v).find(|v| v.get("stats").is_some()))
         .ok_or_else(|| Error::Invalid("Steam 도전과제 정보 파일의 형식이 예상과 달라요".into()))?;
+    // achievement sets: groups/<n>/{name, dlcappid, order}
+    let mut groups: HashMap<String, (String, Option<u32>)> = HashMap::new();
+    if let Some(gs) = app.get("groups") {
+        for (gid, g) in gs.entries() {
+            let name = localized(g.get("name"));
+            let dlc = g.get("dlcappid").and_then(Kv::as_int).filter(|d| *d > 0).map(|d| d as u32);
+            groups.insert(gid.clone(), (name.clone(), dlc));
+            if let Some(id) = g.get("id").and_then(Kv::as_str) {
+                groups.insert(id, (name, dlc));
+            }
+        }
+    }
     let mut out = Vec::new();
     let mut stats: Vec<&(String, Kv)> = app.get("stats").map(|s| s.entries().iter().collect()).unwrap_or_default();
     stats.sort_by_key(|(k, _)| k.parse::<i64>().unwrap_or(i64::MAX));
@@ -191,6 +211,16 @@ pub fn read_schema(steam_root: &Path, app_id: u32) -> Result<Vec<Achievement>> {
         for (bid, b) in list {
             let bit = b.get("bit").and_then(Kv::as_int).or_else(|| bid.parse().ok()).unwrap_or(0) as u32;
             let display = b.get("display");
+            let field = |k: &str| b.get(k).or_else(|| display.and_then(|d| d.get(k)));
+            // retired achievements: Steam shows and counts them nowhere
+            if field("archived").and_then(Kv::as_int).unwrap_or(0) != 0 {
+                continue;
+            }
+            let group = field("groupid").and_then(Kv::as_str).and_then(|g| groups.get(&g).cloned());
+            let dlc_app_id = group
+                .as_ref()
+                .and_then(|g| g.1)
+                .or_else(|| field("dlcappid").and_then(Kv::as_int).filter(|d| *d > 0).map(|d| d as u32));
             let api_name = b.get("name").and_then(Kv::as_str).unwrap_or_else(|| format!("{sid}_{bit}"));
             let name = localized(display.and_then(|d| d.get("name")));
             out.push(Achievement {
@@ -202,6 +232,9 @@ pub fn read_schema(steam_root: &Path, app_id: u32) -> Result<Vec<Achievement>> {
                 icon_gray_url: icon_url(app_id, display.and_then(|d| d.get("icon_gray")).and_then(Kv::as_str)),
                 unlocked: false,
                 unlocked_at: None,
+                group: group.map(|g| g.0).filter(|n| !n.is_empty()),
+                dlc_app_id,
+                counted: true,
                 stat: sid.clone(),
                 bit,
             });
@@ -252,9 +285,12 @@ fn collect_progress(node: &Kv, stats: &std::collections::HashSet<String>, out: &
     }
 }
 
-pub fn read(steam_root: &Path, app_id: u32) -> Result<AchievementList> {
+/// `owned_dlc`: DLC app ids this PC knows are owned (e.g. installed DLC depots). A DLC set also
+/// counts as owned once any of its achievements is unlocked.
+pub fn read(steam_root: &Path, app_id: u32, owned_dlc: &std::collections::HashSet<u32>) -> Result<AchievementList> {
     let mut items = read_schema(steam_root, app_id)?;
-    let mut list = AchievementList { items: vec![], progress_known: false, progress_file: None };
+    let (steam_unlocked, steam_total) = steam_counts(steam_root, app_id).map_or((None, None), |(u, t)| (Some(u), Some(t)));
+    let mut list = AchievementList { items: vec![], progress_known: false, progress_file: None, steam_unlocked, steam_total };
     if let Some(p) = progress_path(steam_root, app_id) {
         if let Some(root) = fs::read(&p).ok().and_then(|d| parse_binary(&d)) {
             let ids: std::collections::HashSet<String> = items.iter().map(|a| a.stat.clone()).collect();
@@ -271,8 +307,68 @@ pub fn read(steam_root: &Path, app_id: u32) -> Result<AchievementList> {
             list.progress_file = Some(p);
         }
     }
+    let mut owned = owned_dlc.clone();
+    owned.extend(items.iter().filter(|a| a.unlocked).filter_map(|a| a.dlc_app_id));
+    for a in &mut items {
+        a.counted = a.dlc_app_id.is_none_or(|d| owned.contains(&d));
+    }
+    // When Steam's own total is known, let it settle which sets count
+    if let Some(total) = list.steam_total.map(|t| t as usize) {
+        let base = items.iter().filter(|a| a.dlc_app_id.is_none()).count();
+        if total == items.len() {
+            items.iter_mut().for_each(|a| a.counted = true);
+        } else if total == base {
+            items.iter_mut().for_each(|a| a.counted = a.dlc_app_id.is_none());
+        }
+    }
     list.items = items;
     Ok(list)
+}
+
+fn counts_in(v: &serde_json::Value, app_id: u64) -> Option<(u32, u32)> {
+    use serde_json::Value;
+    let extract = |o: &Value| -> Option<(u32, u32)> {
+        let u = o.get("unlocked")?.as_u64()? as u32;
+        let t = o.get("total")?.as_u64()? as u32;
+        Some((u, t))
+    };
+    match v {
+        Value::Array(a) => {
+            if a.len() == 2 && a[0].as_u64() == Some(app_id) {
+                if let Some(c) = extract(&a[1]) {
+                    return Some(c);
+                }
+            }
+            a.iter().find_map(|x| counts_in(x, app_id))
+        }
+        Value::Object(m) => {
+            if m.get("appid").and_then(Value::as_u64) == Some(app_id) {
+                if let Some(c) = extract(v) {
+                    return Some(c);
+                }
+            }
+            if let Some(c) = m.get(&app_id.to_string()).and_then(extract) {
+                return Some(c);
+            }
+            m.values().find_map(|x| counts_in(x, app_id))
+        }
+        _ => None,
+    }
+}
+
+/// (unlocked, total) as the Steam library shows it, from
+/// `<Steam>/userdata/<account>/config/librarycache/achievement_progress.json` (newest account).
+pub fn steam_counts(steam_root: &Path, app_id: u32) -> Option<(u32, u32)> {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(steam_root.join("userdata"))
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path().join("config").join("librarycache").join("achievement_progress.json"))
+        .filter_map(|p| Some((fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .collect();
+    files.sort();
+    let (_, p) = files.pop()?;
+    let v: serde_json::Value = serde_json::from_str(fs::read_to_string(p).ok()?.trim_start_matches('\u{feff}')).ok()?;
+    counts_in(&v, app_id as u64)
 }
 
 // ------------------------------------------------------------------ guides
@@ -443,7 +539,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         setup(t.path());
         // no progress file yet
-        let l = read(t.path(), 3241660).unwrap();
+        let l = read(t.path(), 3241660, &Default::default()).unwrap();
         assert_eq!(l.items.len(), 3);
         assert!(!l.progress_known);
         assert_eq!(l.items[0].api_name, "ACH_A");
@@ -468,7 +564,7 @@ mod tests {
         );
         p.push(8);
         fs::write(t.path().join("appcache/stats/UserGameStats_12345_3241660.bin"), &p).unwrap();
-        let l = read(t.path(), 3241660).unwrap();
+        let l = read(t.path(), 3241660, &Default::default()).unwrap();
         assert!(l.progress_known);
         let get = |api: &str| l.items.iter().find(|a| a.api_name == api).unwrap().clone();
         assert!(get("ACH_A").unlocked);
@@ -478,10 +574,78 @@ mod tests {
     }
 
     #[test]
+    fn dlc_sets_and_archived() {
+        let t = tempfile::tempdir().unwrap();
+        let stats = t.path().join("appcache/stats");
+        fs::create_dir_all(&stats).unwrap();
+        let mut b = Vec::new();
+        let dlc_ach = |bit: &'static str, api: &'static str, group: &'static str| {
+            W::O(bit, vec![W::S("name", api), W::I("bit", bit.parse().unwrap()), W::S("groupid", group), W::O("display", vec![W::O("name", vec![W::S("english", api)])])])
+        };
+        enc(
+            &[W::O(
+                "1562430",
+                vec![
+                    W::O(
+                        "groups",
+                        vec![
+                            W::O("1", vec![W::O("name", vec![W::S("english", "The Pale Reach")]), W::I("dlcappid", 2079550)]),
+                            W::O("2", vec![W::O("name", vec![W::S("english", "The Iron Rig")]), W::I("dlcappid", 2580700)]),
+                        ],
+                    ),
+                    W::O(
+                        "stats",
+                        vec![W::O(
+                            "1",
+                            vec![W::O(
+                                "bits",
+                                vec![
+                                    ach("0", "BASE_A", "기본", "Base", "0"),
+                                    W::O("1", vec![W::S("name", "OLD"), W::I("bit", 1), W::I("archived", 1)]),
+                                    dlc_ach("2", "PALE_1", "1"),
+                                    dlc_ach("3", "PALE_2", "1"),
+                                    dlc_ach("4", "RIG_1", "2"),
+                                ],
+                            )],
+                        )],
+                    ),
+                ],
+            )],
+            &mut b,
+        );
+        b.push(8);
+        fs::write(stats.join("UserGameStatsSchema_1562430.bin"), &b).unwrap();
+        // unlocked: BASE_A (bit0) and PALE_1 (bit2)
+        let mut p = Vec::new();
+        enc(&[W::O("cache", vec![W::O("1", vec![W::I("data", 0b101)])])], &mut p);
+        fs::write(stats.join("UserGameStats_9_1562430.bin"), &p).unwrap();
+
+        let l = read(t.path(), 1562430, &Default::default()).unwrap();
+        let names: Vec<&str> = l.items.iter().map(|a| a.api_name.as_str()).collect();
+        assert_eq!(names, vec!["BASE_A", "PALE_1", "PALE_2", "RIG_1"], "archived OLD is dropped");
+        let get = |n: &str| l.items.iter().find(|a| a.api_name == n).unwrap();
+        assert_eq!(get("PALE_2").group.as_deref(), Some("The Pale Reach"));
+        assert!(get("PALE_2").counted, "Pale Reach owned: one of its achievements is unlocked");
+        assert!(!get("RIG_1").counted, "Iron Rig not owned");
+        assert!(get("BASE_A").counted);
+
+        let owned: std::collections::HashSet<u32> = [2580700].into_iter().collect();
+        let l = read(t.path(), 1562430, &owned).unwrap();
+        assert!(l.items.iter().all(|a| a.counted));
+
+        // Steam's own count
+        let lib = t.path().join("userdata/9/config/librarycache");
+        fs::create_dir_all(&lib).unwrap();
+        fs::write(lib.join("achievement_progress.json"), r#"{"mapCache":[[1562430,{"all_unlocked":false,"appid":1562430,"percentage":50,"total":3,"unlocked":2,"vetted":true}]]}"#).unwrap();
+        let l = read(t.path(), 1562430, &Default::default()).unwrap();
+        assert_eq!((l.steam_unlocked, l.steam_total), (Some(2), Some(3)));
+    }
+
+    #[test]
     fn garbage_is_not_a_crash() {
         assert!(parse_binary(&[0, b'a', 0, 99, 1, 2]).is_none());
         let t = tempfile::tempdir().unwrap();
-        assert!(read(t.path(), 1).is_err());
+        assert!(read(t.path(), 1, &Default::default()).is_err());
     }
 
     #[test]
