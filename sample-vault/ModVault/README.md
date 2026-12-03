@@ -12,6 +12,7 @@ ModVault/
     <게임 id>/
       game.json              게임 정보 (Steam 앱 ID 등)
       cover.jpg              (선택) 앱에 보일 커버 이미지
+      achievements.json      (선택) Claude가 쓴 Steam 도전과제 공략
       mods/
         <모드 id>/
           mod.json           모드 정보 (버전, 대상 게임 버전, 설치 위치)

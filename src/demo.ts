@@ -206,13 +206,13 @@ function applyDemo(game: GameView, req: ChangeRequest): ApplyReport {
   for (const id of req.disable) {
     const m = game.mods.find((x) => x.id === id)!;
     m.status = status({ fileCount: m.status.fileCount, totalSize: m.status.totalSize });
-    log.push(`해제: ${m.name}`);
+    log.push(`껐어요: ${m.name}`);
   }
   for (const id of req.enable) {
     const m = game.mods.find((x) => x.id === id)!;
     const re = m.status.state !== "notApplied";
     m.status = status({ state: "applied", appliedVersion: m.version, appliedAt: now(), appliedGameBuild: game.install?.buildId ?? null, fileCount: m.status.fileCount, totalSize: m.status.totalSize });
-    log.push(`${re ? "다시 적용" : "적용"}: ${m.name} v${m.version}`);
+    log.push(`${re ? "업데이트했어요" : "켰어요"}: ${m.name} v${m.version}`);
   }
   return { log, errors: [] };
 }
@@ -247,6 +247,40 @@ export async function demoInvoke<T>(cmd: string, args: Record<string, unknown>):
       w.vaultVersion = w.version;
       return out(`v${w.version}을 금고에 저장하고, 게임에 들어 있는 파일을 이 PC의 적용 기록으로 등록했어요`);
     }
+    case "get_achievements": {
+      const ic = null;
+      const items = [
+        { apiName: "ESCAPE_1", name: "첫 탈출", description: "탈출 지점에서 처음으로 탈출하세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: true, unlockedAt: now() - 40 * DAY },
+        { apiName: "LOOT_100K", name: "부자 아저씨", description: "한 판에 $100K 이상을 모으세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: true, unlockedAt: now() - 12 * DAY },
+        { apiName: "NO_DAMAGE", name: "흠집 하나 없이", description: "물건을 하나도 망가뜨리지 않고 한 레벨을 끝내세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null },
+        { apiName: "TOKEN_ALL", name: "수집가", description: "모든 꾸미기 아이템을 모으세요.", hidden: false, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null },
+        { apiName: "SECRET_DUCK", name: "오리의 복수", description: "", hidden: true, iconUrl: ic, iconGrayUrl: ic, unlocked: false, unlockedAt: null },
+      ];
+      return out({
+        available: true,
+        reason: null,
+        progressKnown: true,
+        items,
+        guides: {
+          updated: "2026-12-03",
+          overview: "수집가는 시간이 오래 걸리니 다른 도전과제를 하면서 토큰을 계속 모으세요. 흠집 하나 없이는 가장 작은 맵에서 혼자 하는 게 쉬워요.",
+          items: {
+            NO_DAMAGE: {
+              guide: "레벨 1에서 혼자 시작하세요. 가벼운 물건만 골라 천천히 옮기고, 무거운 물건은 놔두고 할당량만 채우면 돼요.\n카트를 쓰면 부딪힐 일이 줄어요.",
+              tips: ["몬스터가 보이면 물건을 내려놓고 피하세요", "계단에서는 물건을 들고 뛰지 마세요"],
+              difficulty: "보통",
+              sources: ["https://example.com/guide"],
+            },
+            SECRET_DUCK: { guide: "오리 몬스터를 다른 몬스터에게 던지면 달성돼요.", difficulty: "쉬움" },
+          },
+        },
+        guideError: null,
+        incoming: 1,
+        workspace: true,
+      });
+    }
+    case "save_incoming_guides":
+      return out(1);
     case "find_vaults":
       return out([{ path: "E:\\ModVault", name: "내 모드 금고", id: "demo" }]);
     default:

@@ -108,7 +108,7 @@ function GameItem({ g, active, onClick }: { g: GameView; active: boolean; onClic
       </span>
       <span className="game-item-text">
         <span className="game-item-name">{g.name}</span>
-        <span className="game-item-sub">{g.install ? `모드 ${g.mods.length}개 중 ${on}개 적용` : "이 PC에 설치되지 않음"}</span>
+        <span className="game-item-sub">{g.install ? `모드 ${g.mods.length}개 중 ${on}개 켜짐` : "이 PC에 설치되지 않음"}</span>
       </span>
       {attention > 0 && (
         <span className="attention" title={`확인할 모드 ${attention}개`}>

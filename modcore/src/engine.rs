@@ -296,9 +296,9 @@ pub fn apply_changes(
         };
         persist(applied)?;
         match res {
-            Ok(()) => report.log.push(format!("해제: {name}")),
+            Ok(()) => report.log.push(format!("껐어요: {name}")),
             Err(e) => {
-                report.errors.push(format!("{name} 해제 실패: {e}"));
+                report.errors.push(format!("{name} 끄기 실패: {e}"));
                 return Ok(report);
             }
         }
@@ -322,11 +322,11 @@ pub fn apply_changes(
                 let v = rec.version.clone();
                 applied.insert(id.clone(), rec);
                 persist(applied)?;
-                report.log.push(if reapply { format!("다시 적용: {name} v{v}") } else { format!("적용: {name} v{v}") });
+                report.log.push(if reapply { format!("업데이트했어요: {name} v{v}") } else { format!("켰어요: {name} v{v}") });
             }
             Err(e) => {
                 persist(applied)?;
-                report.errors.push(format!("{name} 적용 실패: {e}"));
+                report.errors.push(format!("{name} 켜기 실패: {e}"));
                 return Ok(report);
             }
         }

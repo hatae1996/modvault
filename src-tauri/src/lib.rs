@@ -8,6 +8,7 @@ use modcore::state::Store;
 use modcore::steam::{self, SteamApp};
 use modcore::vault::{self, Vault, VaultGame};
 use modcore::workspace::{self, Workspace};
+use modcore::achievements::{self, Achievement, GuideFile};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -447,6 +448,14 @@ async fn open_path(path: String) -> CmdResult<()> {
 }
 
 #[tauri::command]
+async fn open_url(url: String) -> CmdResult<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("웹 주소만 열 수 있어요".into());
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(err)
+}
+
+#[tauri::command]
 async fn launch_game(app_id: u32) -> CmdResult<()> {
     tauri_plugin_opener::open_url(format!("steam://rungameid/{app_id}"), None::<&str>).map_err(err)
 }
@@ -481,6 +490,96 @@ async fn git_init(state: State<'_, AppState>, remote: Option<String>) -> CmdResu
     git::init(&v.root, remote.as_deref()).map_err(err)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AchievementsView {
+    /// false: no achievements to show; `reason` says why
+    available: bool,
+    reason: Option<String>,
+    progress_known: bool,
+    items: Vec<Achievement>,
+    guides: Option<GuideFile>,
+    guide_error: Option<String>,
+    /// guides Claude wrote in the game folder's _ModVault that differ from the vault's
+    incoming: usize,
+    workspace: bool,
+}
+
+fn guide_paths(store: &Store, game: &VaultGame, libs: &[PathBuf]) -> (PathBuf, Option<PathBuf>) {
+    let vault_file = game.dir.join(achievements::GUIDE_FILE);
+    let ws_file = locate_game(store, &game.def, libs)
+        .map(|i| workspace::ws_dir(&i.path))
+        .filter(|d| d.is_dir())
+        .map(|d| d.join(achievements::GUIDE_FILE));
+    (vault_file, ws_file)
+}
+
+/// Remaining/unlocked achievements from the local Steam cache, plus saved guides.
+#[tauri::command]
+async fn get_achievements(state: State<'_, AppState>, game_id: String) -> CmdResult<AchievementsView> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let (steam_root, libs) = steam_libraries(&store);
+    let (vault_file, ws_file) = guide_paths(&store, game, &libs);
+    let mut view = AchievementsView {
+        available: false,
+        reason: None,
+        progress_known: false,
+        items: vec![],
+        guides: None,
+        guide_error: None,
+        incoming: 0,
+        workspace: ws_file.is_some(),
+    };
+    match achievements::read_guides(&vault_file) {
+        Ok(g) => view.guides = g,
+        Err(e) => view.guide_error = Some(e.to_string()),
+    }
+    if let Some(wf) = &ws_file {
+        match achievements::read_guides(wf) {
+            Ok(Some(inc)) => view.incoming = achievements::incoming_changes(view.guides.as_ref(), &inc),
+            Ok(None) => {}
+            Err(e) => view.guide_error = Some(format!("Claude가 쓴 공략 파일을 읽지 못했어요: {e}")),
+        }
+    }
+    let (Some(root), Some(app_id)) = (steam_root, game.def.steam_app_id) else {
+        view.reason = Some(if game.def.steam_app_id.is_none() {
+            "이 게임 프로필에 Steam 앱 ID가 없어요. game.json에 steamAppId를 적으면 도전과제를 읽을 수 있어요".into()
+        } else {
+            "이 PC에서 Steam을 찾지 못했어요".into()
+        });
+        return Ok(view);
+    };
+    match achievements::read(&root, app_id) {
+        Ok(list) if list.items.is_empty() => view.reason = Some("이 게임에는 Steam 도전과제가 없어요".into()),
+        Ok(list) => {
+            view.available = true;
+            view.progress_known = list.progress_known;
+            view.items = list.items;
+        }
+        Err(_) => {
+            view.reason = Some(
+                "Steam에 이 게임의 도전과제 정보가 아직 없어요. Steam 라이브러리에서 이 게임의 도전과제 화면을 한 번 열거나 게임을 한 번 실행하면 생겨요".into(),
+            )
+        }
+    }
+    Ok(view)
+}
+
+/// Copies the guides Claude wrote (game folder `_ModVault/achievements.json`) into the vault.
+#[tauri::command]
+async fn save_incoming_guides(state: State<'_, AppState>, game_id: String) -> CmdResult<usize> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    let (_, libs) = steam_libraries(&store);
+    let (vault_file, ws_file) = guide_paths(&store, game, &libs);
+    let ws_file = ws_file.ok_or("Claude 작업 폴더가 없어요")?;
+    let inc = achievements::read_guides(&ws_file).map_err(err)?.ok_or("Claude가 쓴 공략 파일이 없어요")?;
+    achievements::merge_guides(&vault_file, &inc).map_err(err)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -504,13 +603,16 @@ pub fn run() {
             create_game,
             open_path,
             launch_game,
+            open_url,
             git_status,
             git_backup,
             git_pull,
             git_init,
             prepare_workspace,
             upload_workspace_mod,
-            reset_workspace_mod
+            reset_workspace_mod,
+            get_achievements,
+            save_incoming_guides
         ])
         .run(tauri::generate_context!())
         .expect("ModVault 실행 중 오류");

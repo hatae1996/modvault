@@ -128,6 +128,42 @@ export interface NewGame {
   short?: string;
 }
 
+export interface Achievement {
+  apiName: string;
+  name: string;
+  description: string;
+  hidden: boolean;
+  iconUrl: string | null;
+  iconGrayUrl: string | null;
+  unlocked: boolean;
+  unlockedAt: number | null;
+}
+
+export interface Guide {
+  guide: string;
+  tips?: string[];
+  missable?: boolean;
+  difficulty?: string;
+  sources?: string[];
+}
+
+export interface GuideFile {
+  updated?: string;
+  overview?: string;
+  items: Record<string, Guide>;
+}
+
+export interface AchievementsView {
+  available: boolean;
+  reason: string | null;
+  progressKnown: boolean;
+  items: Achievement[];
+  guides: GuideFile | null;
+  guideError: string | null;
+  incoming: number;
+  workspace: boolean;
+}
+
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -151,6 +187,9 @@ export const api = {
   createGame: (def: NewGame) => call<string>("create_game", { def }),
   openPath: (path: string) => call<void>("open_path", { path }),
   launchGame: (appId: number) => call<void>("launch_game", { appId }),
+  openUrl: (url: string) => call<void>("open_url", { url }),
+  getAchievements: (gameId: string) => call<AchievementsView>("get_achievements", { gameId }),
+  saveIncomingGuides: (gameId: string) => call<number>("save_incoming_guides", { gameId }),
   gitStatus: () => call<GitStatus>("git_status"),
   gitBackup: (message: string) => call<string>("git_backup", { message }),
   gitPull: () => call<string>("git_pull"),

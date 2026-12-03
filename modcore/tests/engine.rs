@@ -159,7 +159,7 @@ fn conflicts_and_requirements() {
     // enabling both at once orders korean first
     let rep = run(&e, &mut applied, &["addon", "korean"], &[]);
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
-    assert_eq!(rep.log[0], "적용: REKA 한글 번역 v1.0.0");
+    assert_eq!(rep.log[0], "켰어요: REKA 한글 번역 v1.0.0");
 
     // can't remove korean while addon is on
     let req = ChangeRequest { disable: vec!["korean".into()], ..Default::default() };

@@ -1,5 +1,6 @@
 //! ModVault core library. Has no UI or Tauri dependency so it can be tested on its own.
 
+pub mod achievements;
 pub mod engine;
 pub mod git;
 pub mod model;

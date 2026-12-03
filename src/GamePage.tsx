@@ -3,6 +3,7 @@ import { api, isTauri, pickFolder, type GameView, type ModView } from "./api";
 import type { Notify } from "./App";
 import { ConfirmModal, NewModModal } from "./Modals";
 import { ClaudePanel } from "./ClaudePanel";
+import { AchievementsTab } from "./AchievementsTab";
 import { ago, buildMismatch, bytes, date, DEFAULT_ACCENT, isOn, needsUpdate, steamArt } from "./util";
 
 interface Props {
@@ -11,101 +12,77 @@ interface Props {
   notify: Notify;
 }
 
-type Pending = "install" | "remove" | "update" | null;
+interface PendingOff {
+  mods: ModView[];
+  /** mods that had to be turned off because they need the one the user switched off */
+  dependents: ModView[];
+  untracked: ModView[];
+}
 
 export function GamePage({ game, onRefresh, notify }: Props) {
-  const [desired, setDesired] = useState<Record<string, boolean>>({});
-  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<"mods" | "achievements">("mods");
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<ModView[] | null>(null);
+  const [confirmOff, setConfirmOff] = useState<PendingOff | null>(null);
   const [newMod, setNewMod] = useState(false);
   const accent = game.accent ?? DEFAULT_ACCENT;
   const byId = useMemo(() => new Map(game.mods.map((m) => [m.id, m])), [game.mods]);
+  const busy = busyId !== null;
 
-  const want = (m: ModView) => desired[m.id] ?? isOn(m);
   // Claude has unsaved work for these: re-applying the vault copy would overwrite it in the game folder
   const claudeBusy = useMemo(
     () => new Set((game.workspace?.mods ?? []).filter((w) => w.state === "changed" || w.state === "conflict").map((w) => w.id)),
     [game.workspace],
   );
   const shouldUpdate = (m: ModView) => needsUpdate(m) && !claudeBusy.has(m.id);
+  const updatable = game.mods.filter(shouldUpdate);
 
-  const plan = useMemo(() => {
-    const install = game.mods.filter((m) => want(m) && !isOn(m));
-    const remove = game.mods.filter((m) => !want(m) && isOn(m));
-    const update = game.mods.filter((m) => want(m) && shouldUpdate(m));
-    return { install, remove, update };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [game.mods, desired]);
-  const total = plan.install.length + plan.remove.length + plan.update.length;
-
-  const pendingOf = (m: ModView): Pending => {
-    const w = want(m);
-    if (w && !isOn(m)) return "install";
-    if (!w && isOn(m)) return "remove";
-    if (w && shouldUpdate(m)) return "update";
-    return null;
+  const run = async (key: string, enable: string[], disable: string[], allowUntrackedRemoval = false) => {
+    setBusyId(key);
+    try {
+      const report = await api.applyChanges(game.id, { enable, disable, allowUntrackedRemoval });
+      if (report.errors.length) notify("error", "일부를 처리하지 못했어요", [...report.errors, ...report.log]);
+      else notify("ok", report.log.length === 1 ? report.log[0] : "처리했어요", report.log.length > 1 ? report.log : undefined);
+      await onRefresh();
+    } catch (e) {
+      notify("error", "처리하지 못했어요", [String(e)]);
+    } finally {
+      setBusyId(null);
+    }
   };
 
-  /** Checking pulls in requirements; unchecking drops mods that depend on it. */
-  const toggle = (m: ModView, value: boolean) => {
-    const next = { ...desired, [m.id]: value };
-    const added: string[] = [];
-    const dropped: string[] = [];
-    const get = (x: ModView) => next[x.id] ?? isOn(x);
-    if (value) {
+  /** Turning on also turns on what the mod needs; turning off also turns off what needs it. */
+  const toggle = (m: ModView) => {
+    if (!isOn(m)) {
+      const needed: ModView[] = [];
       const stack = [...m.requires];
       while (stack.length) {
         const dep = byId.get(stack.pop()!);
-        if (dep && !get(dep)) {
-          next[dep.id] = true;
-          added.push(dep.name);
+        if (dep && !isOn(dep) && !needed.includes(dep)) {
+          needed.push(dep);
           stack.push(...dep.requires);
         }
       }
-    } else {
-      let changed = true;
-      while (changed) {
-        changed = false;
-        for (const x of game.mods) {
-          if (get(x) && x.requires.some((r) => byId.get(r) && !get(byId.get(r)!))) {
-            next[x.id] = false;
-            dropped.push(x.name);
-            changed = true;
-          }
+      if (needed.length) notify("info", `필요한 모드도 같이 켜요: ${needed.map((d) => d.name).join(", ")}`);
+      run(m.id, [...needed.reverse().map((d) => d.id), m.id], []);
+      return;
+    }
+    const off = new Set([m.id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const x of game.mods) {
+        if (isOn(x) && !off.has(x.id) && x.requires.some((r) => off.has(r))) {
+          off.add(x.id);
+          grew = true;
         }
       }
     }
-    for (const x of game.mods) if (next[x.id] === isOn(x)) delete next[x.id];
-    setDesired(next);
-    if (added.length) notify("info", `필요한 모드도 함께 선택했어요: ${added.join(", ")}`);
-    if (dropped.length) notify("info", `이 모드가 필요한 모드도 함께 해제돼요: ${dropped.join(", ")}`);
-  };
-
-  const run = async (allowUntracked: boolean) => {
-    setConfirm(null);
-    setBusy(true);
-    try {
-      const report = await api.applyChanges(game.id, {
-        enable: [...plan.install, ...plan.update].map((m) => m.id),
-        disable: plan.remove.map((m) => m.id),
-        allowUntrackedRemoval: allowUntracked,
-      });
-      if (report.errors.length) notify("error", "일부 변경을 적용하지 못했어요", [...report.errors, ...report.log]);
-      else notify("ok", "적용했어요", report.log);
-      setDesired({});
-      await onRefresh();
-    } catch (e) {
-      notify("error", "적용하지 못했어요", [String(e)]);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const apply = () => {
-    const untracked = plan.remove.filter((m) => m.status.state === "appliedUntracked");
-    if (untracked.length) setConfirm(untracked);
-    else run(false);
+    const mods = game.mods.filter((x) => off.has(x.id));
+    const dependents = mods.filter((x) => x.id !== m.id);
+    const untracked = mods.filter((x) => x.status.state === "appliedUntracked");
+    if (dependents.length || untracked.length) setConfirmOff({ mods, dependents, untracked });
+    else run(m.id, [], [m.id]);
   };
 
   const changeGamePath = async () => {
@@ -144,81 +121,112 @@ export function GamePage({ game, onRefresh, notify }: Props) {
         </div>
       )}
 
-      <ClaudePanel game={game} onRefresh={onRefresh} notify={notify} />
+      <nav className="tabs" role="tablist" aria-label="게임 화면">
+        <button role="tab" aria-selected={tab === "mods"} className={`tab ${tab === "mods" ? "on" : ""}`} onClick={() => setTab("mods")}>
+          모드 <span className="tab-count">{game.mods.length}</span>
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === "achievements"}
+          className={`tab ${tab === "achievements" ? "on" : ""}`}
+          onClick={() => setTab("achievements")}
+          disabled={!game.steamAppId}
+          title={game.steamAppId ? undefined : "Steam 앱 ID가 있는 게임만 볼 수 있어요"}
+        >
+          도전과제
+        </button>
+      </nav>
 
-      <section className="mods" aria-labelledby="mods-title">
-        <header className="mods-head">
-          <h2 id="mods-title">모드</h2>
-          <span className="mods-summary">{game.mods.length ? `${game.mods.length}개 중 ${onCount}개 적용됨` : ""}</span>
-          <div className="spacer" />
-          <button className="btn ghost small" onClick={() => api.openPath(game.dir)}>
-            금고 폴더 열기
-          </button>
-          <button className="btn small" onClick={() => setNewMod(true)}>
-            새 모드 만들기
-          </button>
-        </header>
+      {tab === "achievements" ? (
+        <AchievementsTab key={game.id} game={game} notify={notify} />
+      ) : (
+        <>
+          <ClaudePanel game={game} onRefresh={onRefresh} notify={notify} />
 
-        {game.mods.length === 0 ? (
-          <div className="mods-empty">
+          <section className="mods" aria-labelledby="mods-title">
+            <header className="mods-head">
+              <h2 id="mods-title">모드</h2>
+              <span className="mods-summary">{game.mods.length ? `${game.mods.length}개 중 ${onCount}개 켜짐` : ""}</span>
+              <div className="spacer" />
+              {updatable.length > 1 && (
+                <button className="btn small primary" disabled={busy || !game.install} onClick={() => run("all", updatable.map((m) => m.id), [])}>
+                  {busyId === "all" ? "업데이트 중…" : `모두 업데이트 (${updatable.length})`}
+                </button>
+              )}
+              <button className="btn ghost small" onClick={() => api.openPath(game.dir)}>
+                금고 폴더 열기
+              </button>
+              <button className="btn small" onClick={() => setNewMod(true)}>
+                새 모드 만들기
+              </button>
+            </header>
+            <p className="mods-hint">
+              {game.install ? "스위치를 끄면 이 PC의 게임에서만 빠지고, 금고에는 그대로 남아요. 언제든 다시 켤 수 있어요." : "이 PC에서 게임 설치 폴더를 찾아야 모드를 켜고 끌 수 있어요."}
+            </p>
+
+            {game.mods.length === 0 ? (
+              <div className="mods-empty">
+                <p>
+                  이 게임의 모드가 아직 없어요. <b>새 모드 만들기</b>를 누르면 금고에 <code>mod.json</code>과 <code>files</code> 폴더가 생겨요.
+                </p>
+                <p className="muted">
+                  <code>files</code> 안에 게임 폴더와 똑같은 구조로 파일을 넣으면 돼요.
+                </p>
+              </div>
+            ) : (
+              <ul className="mod-list">
+                {game.mods.map((m) => (
+                  <ModRow
+                    key={m.id}
+                    m={m}
+                    game={game}
+                    working={busyId === m.id || (busyId === "all" && shouldUpdate(m))}
+                    disabled={!game.install || busy}
+                    canUpdate={shouldUpdate(m)}
+                    expanded={open === m.id}
+                    onToggle={() => toggle(m)}
+                    onUpdate={() => run(m.id, [m.id], [])}
+                    onExpand={() => setOpen(open === m.id ? null : m.id)}
+                    byId={byId}
+                    claudeBusy={claudeBusy.has(m.id)}
+                    onRefresh={onRefresh}
+                    notify={notify}
+                  />
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
+
+      {confirmOff && (
+        <ConfirmModal
+          title={confirmOff.dependents.length ? "같이 꺼지는 모드가 있어요" : "원본 백업 없이 끌까요?"}
+          confirmLabel={`${confirmOff.mods.length}개 끄기`}
+          danger={confirmOff.untracked.length > 0}
+          onCancel={() => setConfirmOff(null)}
+          onConfirm={() => {
+            const c = confirmOff;
+            setConfirmOff(null);
+            run(
+              c.mods[0].id,
+              [],
+              c.mods.map((m) => m.id),
+              c.untracked.length > 0,
+            );
+          }}
+        >
+          {confirmOff.dependents.length > 0 && (
             <p>
-              이 게임의 모드가 아직 없어요. <b>새 모드 만들기</b>를 누르면 금고에 <code>mod.json</code>과 <code>files</code> 폴더가 생겨요.
+              <b>{confirmOff.dependents.map((m) => m.name).join(", ")}</b>는 <b>{confirmOff.mods[0].name}</b>가 있어야 동작해서 같이 꺼져요. 금고에는 그대로 남아요.
             </p>
-            <p className="muted">
-              <code>files</code> 안에 게임 폴더와 똑같은 구조로 파일을 넣으면 돼요.
-            </p>
-          </div>
-        ) : (
-          <ul className="mod-list">
-            {game.mods.map((m) => (
-              <ModRow
-                key={m.id}
-                m={m}
-                game={game}
-                checked={want(m)}
-                pending={pendingOf(m)}
-                disabled={!game.install || busy}
-                expanded={open === m.id}
-                onToggle={(v) => toggle(m, v)}
-                onExpand={() => setOpen(open === m.id ? null : m.id)}
-                byId={byId}
-                claudeBusy={claudeBusy.has(m.id)}
-                onRefresh={onRefresh}
-                notify={notify}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <footer className={`action-bar ${total ? "has-changes" : ""}`}>
-        <div className="plan">
-          {!game.install ? (
-            <span className="muted">게임 설치 폴더를 찾아야 모드를 적용할 수 있어요</span>
-          ) : total === 0 ? (
-            <span className="muted">바꿀 내용이 없어요. 적용된 모드가 모두 금고와 같아요</span>
-          ) : (
-            <>
-              {plan.install.length > 0 && <span className="chip install">설치 {plan.install.length}</span>}
-              {plan.update.length > 0 && <span className="chip update">업데이트·복구 {plan.update.length}</span>}
-              {plan.remove.length > 0 && <span className="chip remove">해제 {plan.remove.length}</span>}
-            </>
           )}
-        </div>
-        <button className="btn ghost" disabled={Object.keys(desired).length === 0 || busy} onClick={() => setDesired({})}>
-          되돌리기
-        </button>
-        <button className="btn primary" disabled={!total || !game.install || busy} onClick={apply}>
-          {busy ? "적용 중…" : "적용"}
-        </button>
-      </footer>
-
-      {confirm && (
-        <ConfirmModal title="원본 백업 없이 해제할까요?" confirmLabel="해제" danger onCancel={() => setConfirm(null)} onConfirm={() => run(true)}>
-          <p>
-            <b>{confirm.map((m) => m.name).join(", ")}</b>는 이 앱으로 적용한 기록이 이 PC에 없어서, 덮어쓰기 전의 원본 파일이 백업되어 있지 않아요.
-          </p>
-          <p>해제하면 금고의 모드 파일과 같은 파일만 지워요. 이 모드가 게임 원본 파일을 덮어쓴 경우라면 해제 후 Steam에서 “게임 파일 무결성 확인”을 실행해 원본을 되살리세요.</p>
+          {confirmOff.untracked.length > 0 && (
+            <p>
+              <b>{confirmOff.untracked.map((m) => m.name).join(", ")}</b>는 이 앱으로 켠 기록이 이 PC에 없어서 원본 백업이 없어요. 끄면 금고의 모드 파일과 같은 파일만 지워요. 게임 원본 파일을
+              덮어쓴 모드였다면 끈 뒤 Steam에서 “게임 파일 무결성 확인”을 실행하세요.
+            </p>
+          )}
         </ConfirmModal>
       )}
       {newMod && (
@@ -275,7 +283,7 @@ function Hero({ game, onChangePath, onResetPath, notify }: { game: GameView; onC
           <p className="hero-missing">이 PC에서 게임을 찾지 못했어요. Steam 밖에 설치했다면 폴더를 직접 지정하세요.</p>
         )}
         {game.notes && <p className="hero-note">{game.notes}</p>}
-        {inst && !inst.fullyInstalled && <p className="hero-warn">Steam이 아직 이 게임을 다운로드하거나 업데이트하는 중이에요. 끝난 뒤에 적용하세요.</p>}
+        {inst && !inst.fullyInstalled && <p className="hero-warn">Steam이 아직 이 게임을 다운로드하거나 업데이트하는 중이에요. 끝난 뒤에 모드를 켜세요.</p>}
         {inst && inst.exeFound === false && <p className="hero-warn">지정한 폴더에서 실행 파일을 찾지 못했어요. 경로가 맞는지 확인하세요.</p>}
         <div className="hero-actions">
           {inst && game.steamAppId && (
@@ -305,16 +313,15 @@ function Hero({ game, onChangePath, onResetPath, notify }: { game: GameView; onC
   );
 }
 
-const PENDING_LABEL = { install: "적용 예정", remove: "해제 예정", update: "업데이트 예정" } as const;
-
 interface RowProps {
   m: ModView;
   game: GameView;
-  checked: boolean;
-  pending: Pending;
+  working: boolean;
   disabled: boolean;
+  canUpdate: boolean;
   expanded: boolean;
-  onToggle: (v: boolean) => void;
+  onToggle: () => void;
+  onUpdate: () => void;
   onExpand: () => void;
   byId: Map<string, ModView>;
   claudeBusy: boolean;
@@ -322,10 +329,10 @@ interface RowProps {
   notify: Notify;
 }
 
-function ModRow({ m, game, checked, pending, disabled, expanded, onToggle, onExpand, byId, claudeBusy, onRefresh, notify }: RowProps) {
+function ModRow({ m, game, working, disabled, canUpdate, expanded, onToggle, onUpdate, onExpand, byId, claudeBusy, onRefresh, notify }: RowProps) {
   const s = m.status;
-  const mismatch = isOn(m) && buildMismatch(m, game);
-  const id = `mod-${m.id}`;
+  const on = isOn(m);
+  const mismatch = on && buildMismatch(m, game);
 
   const markVerified = async () => {
     try {
@@ -338,22 +345,32 @@ function ModRow({ m, game, checked, pending, disabled, expanded, onToggle, onExp
   };
 
   return (
-    <li className={`mod ${pending ? `pending ${pending}` : ""} ${expanded ? "expanded" : ""}`}>
+    <li className={`mod ${on ? "is-on" : "is-off"} ${working ? "working" : ""} ${expanded ? "expanded" : ""}`}>
       <div className="mod-main">
-        <input id={id} type="checkbox" className="check" checked={checked} disabled={disabled} onChange={(e) => onToggle(e.target.checked)} />
+        <button
+          className={`switch ${on ? "on" : ""} ${working ? "working" : ""}`}
+          role="switch"
+          aria-checked={on}
+          aria-label={`${m.name} ${on ? "끄기" : "켜기"}`}
+          disabled={disabled}
+          onClick={onToggle}
+          title={on ? "끄면 이 PC의 게임에서 빠져요 (금고엔 남아요)" : "켜면 이 PC의 게임에 들어가요"}
+        >
+          <span className="knob" />
+        </button>
         <div className="mod-text">
           <div className="mod-title-line">
-            <label htmlFor={id} className="mod-name">
+            <span className="mod-name" onClick={onExpand}>
               {m.name}
-            </label>
+            </span>
             <span className="mod-version num">v{m.version}</span>
-            {pending && <span className="pending-label">{PENDING_LABEL[pending]}</span>}
+            {working && <span className="pending-label">처리 중…</span>}
           </div>
           {m.description && <p className="mod-desc">{m.description}</p>}
           <div className="badges">
             <StateBadge m={m} />
             {claudeBusy && (
-              <span className="badge claude" title="위 Claude 작업에서 금고에 저장하면 이 PC의 적용 상태도 함께 맞춰져요">
+              <span className="badge claude" title="위 Claude 작업에서 금고에 저장하면 이 PC의 상태도 함께 맞춰져요">
                 Claude 작업본을 금고에 저장하기 전
               </span>
             )}
@@ -370,6 +387,11 @@ function ModRow({ m, game, checked, pending, disabled, expanded, onToggle, onExp
             {s.error && <span className="badge bad">{s.error}</span>}
           </div>
         </div>
+        {canUpdate && (
+          <button className="btn small primary" disabled={disabled} onClick={onUpdate}>
+            {s.damaged && !s.outdated ? "복구" : "업데이트"}
+          </button>
+        )}
         <button className="expand" onClick={onExpand} aria-expanded={expanded} aria-label={`${m.name} 자세히`}>
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
             <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -385,7 +407,7 @@ function ModRow({ m, game, checked, pending, disabled, expanded, onToggle, onExp
               <dd className="num">v{m.version}</dd>
               {s.appliedVersion && (
                 <>
-                  <dt>이 PC에 적용된 버전</dt>
+                  <dt>이 PC에 켜진 버전</dt>
                   <dd className="num">
                     v{s.appliedVersion} <span className="muted">({ago(s.appliedAt)})</span>
                   </dd>
@@ -432,7 +454,7 @@ function ModRow({ m, game, checked, pending, disabled, expanded, onToggle, onExp
               {s.damagedFiles.slice(0, 8).map((f) => (
                 <code key={f}>{f}</code>
               ))}
-              <span className="muted">체크된 상태로 “적용”을 누르면 새 게임 파일을 원본으로 백업하고 모드를 다시 넣어요.</span>
+              <span className="muted">“복구”를 누르면 새 게임 파일을 원본으로 백업하고 모드를 다시 넣어요.</span>
             </div>
           )}
           <div className="details-actions">
@@ -454,14 +476,14 @@ function ModRow({ m, game, checked, pending, disabled, expanded, onToggle, onExp
 function StateBadge({ m }: { m: ModView }) {
   switch (m.status.state) {
     case "applied":
-      return <span className="badge ok">적용됨</span>;
+      return <span className="badge ok">켜짐</span>;
     case "appliedUntracked":
       return (
-        <span className="badge info" title="파일은 게임 폴더에 있지만 이 앱으로 적용한 기록은 없어요">
-          적용됨 (기록 없음)
+        <span className="badge info" title="파일은 게임 폴더에 있지만 이 앱으로 켠 기록은 없어요">
+          켜짐 (기록 없음)
         </span>
       );
     default:
-      return <span className="badge off">적용 안 됨</span>;
+      return <span className="badge off">꺼짐</span>;
   }
 }
