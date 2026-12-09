@@ -55,6 +55,7 @@ const lib: Library = {
       orphans: [],
       icon: null,
       checking: false,
+      unreadable: false,
       errors: [],
       install: { path: "D:\\SteamLibrary\\steamapps\\common\\Phasmophobia", source: "steam", buildId: "20877120", lastUpdated: now() - 9 * DAY, fullyInstalled: true, exeFound: true },
       mods: [
@@ -101,6 +102,7 @@ const lib: Library = {
       },
       icon: null,
       checking: false,
+      unreadable: false,
       errors: [],
       install: { path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\REPO", source: "steam", buildId: "21034410", lastUpdated: now() - 2 * DAY, fullyInstalled: true, exeFound: true },
       mods: [
@@ -157,6 +159,7 @@ const lib: Library = {
       },
       icon: null,
       checking: false,
+      unreadable: false,
       errors: [],
       install: { path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\REKA", source: "steam", buildId: "21102233", lastUpdated: now() - 1 * DAY, fullyInstalled: true, exeFound: true },
       mods: [

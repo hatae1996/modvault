@@ -145,10 +145,10 @@ impl HashCache {
     }
 }
 
-/// Status without reading any file contents: only what this PC's records say. Used to show the
+/// Status without touching the mod's files at all: only what this PC's records say. Used to show the
 /// library instantly; the full check follows in the background.
 pub fn quick_status(m: &VaultMod, record: Option<&AppliedMod>) -> ModStatus {
-    let files = mod_files(m).ok();
+    let _ = m;
     ModStatus {
         state: if record.is_some() { ApplyState::Applied } else { ApplyState::NotApplied },
         outdated: record.is_some_and(|r| r.version != m.manifest.version),
@@ -157,8 +157,8 @@ pub fn quick_status(m: &VaultMod, record: Option<&AppliedMod>) -> ModStatus {
         applied_version: record.map(|r| r.version.clone()),
         applied_at: record.map(|r| r.applied_at),
         applied_game_build: record.and_then(|r| r.game_build.clone()),
-        file_count: files.as_ref().map_or(0, |f| f.len()),
-        total_size: files.as_ref().map_or(0, |f| f.iter().map(|x| x.size).sum()),
+        file_count: record.map_or(0, |r| r.files.len()),
+        total_size: 0,
         files: vec![],
         error: None,
     }

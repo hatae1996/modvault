@@ -81,7 +81,7 @@ export default function App() {
   if (loading && !lib) {
     return (
       <div className="app">
-        <div className="boot">모드 금고를 여는 중…</div>
+        <Boot />
       </div>
     );
   }
@@ -156,4 +156,20 @@ function localStorageSet(k: string, v: string) {
   } catch {
     /* ignore */
   }
+}
+
+function Boot() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSlow(true), 8000);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div className="boot">
+      <div>
+        <p>모드 금고를 여는 중…</p>
+        {slow && <p className="muted boot-slow">외장하드가 잠들어 있거나 느리면 조금 걸려요. 응답하지 않는 폴더는 곧 건너뛰고 열어요.</p>}
+      </div>
+    </div>
+  );
 }

@@ -76,6 +76,8 @@ export interface GameView {
   icon: string | null;
   /** true while only the quick status is known; the full check is still running */
   checking: boolean;
+  /** the game's vault folder didn't answer (failing or stuck drive) */
+  unreadable: boolean;
   errors: string[];
   install: InstallView | null;
   mods: ModView[];
@@ -185,6 +187,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export const api = {
   loadLibrary: (quick = false) => call<Library>("load_library", { quick }),
   gameArt: (gameId: string) => call<string | null>("game_art", { gameId }),
+  retryStuck: () => call<void>("retry_stuck"),
   applyChanges: (gameId: string, request: ChangeRequest) => call<ApplyReport>("apply_changes", { gameId, request }),
   findVaults: () => call<FoundVault[]>("find_vaults"),
   setVaultPath: (path: string) => call<{ connected: boolean; path: string }>("set_vault_path", { path }),

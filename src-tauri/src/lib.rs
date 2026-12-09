@@ -16,9 +16,17 @@ use tauri::{Manager, State};
 
 struct AppState {
     store: Mutex<Store>,
-    cache: HashCache,
+    cache: std::sync::Arc<HashCache>,
     cache_file: PathBuf,
+    /// Game folders that didn't answer this session (failing/stuck drive): not read again
+    /// until the user asks to retry, so the app never freezes on them twice.
+    stuck: Mutex<std::collections::HashSet<PathBuf>>,
+    /// Games whose full file check timed out this session: shown with quick status only.
+    slow: Mutex<std::collections::HashSet<String>>,
 }
+
+const VAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl AppState {
     /// Keeps file hashes for the next start, so unchanged files are never read twice.
@@ -53,7 +61,7 @@ struct VaultView {
     path: PathBuf,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct InstallView {
     path: PathBuf,
@@ -77,8 +85,10 @@ struct GameView {
     dir: PathBuf,
     /// Steam's own library icon, read from the local Steam cache.
     icon: Option<String>,
-    /// true while only the quick status is known (full check still running)
+    /// true while only the quick status is known (full check still running, or it timed out)
     checking: bool,
+    /// the game's vault folder didn't answer (failing/stuck drive)
+    unreadable: bool,
     errors: Vec<String>,
     install: Option<InstallView>,
     mods: Vec<ModView>,
@@ -116,23 +126,30 @@ struct ModView {
 // ------------------------------------------------------------------ helpers
 
 /// Finds the vault: saved path first, then (drive letter changed?) a drive scan by vault id.
-fn resolve_vault(store: &mut Store) -> Result<Option<Vault>, String> {
+/// Game folders that don't answer in time are listed as unreadable instead of freezing the app.
+fn resolve_vault(st: &AppState, store: &mut Store) -> Result<Option<Vault>, String> {
+    let open = |p: &std::path::Path| -> Result<Option<Vault>, String> {
+        let skip = st.stuck.lock().unwrap().clone();
+        let (v, stuck) = vault::load_resilient(p, VAULT_TIMEOUT, &skip).map_err(err)?;
+        st.stuck.lock().unwrap().extend(stuck);
+        Ok(Some(v))
+    };
     let cfg = &store.state.config;
     if let Some(p) = cfg.vault_path.clone().filter(|p| vault::is_vault(p)) {
-        return vault::load(&p).map(Some).map_err(err);
+        return open(&p);
     }
     if let Some(id) = cfg.vault_id.clone() {
         if let Some((p, _)) = vault::find_vaults().into_iter().find(|(_, info)| info.id == id) {
             store.state.config.vault_path = Some(p.clone());
             store.save().map_err(err)?;
-            return vault::load(&p).map(Some).map_err(err);
+            return open(&p);
         }
     }
     Ok(None)
 }
 
-fn current_vault(store: &mut Store) -> Result<Vault, String> {
-    resolve_vault(store)?.ok_or_else(|| "모드 금고(외장하드)가 연결되어 있지 않아요".to_string())
+fn current_vault(st: &AppState, store: &mut Store) -> Result<Vault, String> {
+    resolve_vault(st, store)?.ok_or_else(|| "모드 금고(외장하드)가 연결되어 있지 않아요".to_string())
 }
 
 fn steam_libraries(store: &Store) -> (Option<PathBuf>, Vec<PathBuf>) {
@@ -183,25 +200,81 @@ fn cover_data_url(p: &Path) -> Option<String> {
 async fn load_library(state: State<'_, AppState>, quick: Option<bool>) -> CmdResult<Library> {
     let quick = quick.unwrap_or(false);
     let mut store = state.store.lock().unwrap();
-    let (vault, vault_error) = match resolve_vault(&mut store) {
+    let (vault, vault_error) = match resolve_vault(&state, &mut store) {
         Ok(v) => (v, None),
         Err(e) => (None, Some(e)),
     };
     let (steam_root, libs) = steam_libraries(&store);
     let mut games = Vec::new();
     if let Some(v) = &vault {
-        for g in &v.games {
-            let install = locate_game(&store, &g.def, &libs);
+        let installs: Vec<Option<InstallView>> = v.games.iter().map(|g| locate_game(&store, &g.def, &libs)).collect();
+
+        // Full check: every game on its own thread with a time limit, so one slow or failing
+        // folder can't hold up the rest. Games that run out of time show the quick status.
+        let mut full: Vec<Option<(Vec<ModStatus>, Option<Workspace>)>> = vec![None; v.games.len()];
+        if !quick {
+            let slow = state.slow.lock().unwrap().clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut pending = 0;
+            for (i, g) in v.games.iter().enumerate() {
+                if g.unreadable || slow.contains(&g.def.id) {
+                    continue;
+                }
+                pending += 1;
+                let (g, tx, cache) = (g.clone(), tx.clone(), state.cache.clone());
+                let install_path = installs[i].as_ref().map(|x| x.path.clone());
+                let applied = store.state.applied.get(&g.def.id).cloned();
+                std::thread::spawn(move || {
+                    let roots = Roots::system(install_path.clone());
+                    let statuses = g
+                        .mods
+                        .iter()
+                        .map(|m| engine::mod_status(m, &roots, applied.as_ref().and_then(|a| a.get(&m.manifest.id)), &cache))
+                        .collect();
+                    let ws = install_path.and_then(|p| workspace::scan(&p, &g, &cache));
+                    let _ = tx.send((i, statuses, ws));
+                });
+            }
+            drop(tx);
+            let deadline = std::time::Instant::now() + CHECK_TIMEOUT;
+            while pending > 0 {
+                match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                    Ok((i, st, ws)) => {
+                        full[i] = Some((st, ws));
+                        pending -= 1;
+                    }
+                    Err(_) => break,
+                }
+            }
+            let mut slow = state.slow.lock().unwrap();
+            for (i, g) in v.games.iter().enumerate() {
+                if full[i].is_none() && !g.unreadable {
+                    slow.insert(g.def.id.clone());
+                }
+            }
+        }
+        let slow = state.slow.lock().unwrap().clone();
+
+        for (i, g) in v.games.iter().enumerate() {
+            let install = installs[i].clone();
             let art = match (&steam_root, g.def.steam_app_id) {
                 (Some(root), Some(id)) => steam::local_art(root, id),
                 _ => steam::SteamArt::default(),
             };
-            let roots = Roots::system(install.as_ref().map(|i| i.path.clone()));
             let applied = store.state.applied.get(&g.def.id);
+            let (statuses, ws) = match full[i].take() {
+                Some((st, ws)) => (Some(st), ws),
+                None => (None, None),
+            };
+            let mut errors = g.errors.clone();
+            if !quick && statuses.is_none() && slow.contains(&g.def.id) {
+                errors.push("이 게임의 모드 파일을 확인하는 데 너무 오래 걸려서 건너뛰었어요. 드라이브가 느리거나 응답하지 않는 파일이 있을 수 있어요".into());
+            }
             let mods = g
                 .mods
                 .iter()
-                .map(|m| {
+                .enumerate()
+                .map(|(mi, m)| {
                     let rec = applied.and_then(|a| a.get(&m.manifest.id));
                     let mf = &m.manifest;
                     ModView {
@@ -216,7 +289,7 @@ async fn load_library(state: State<'_, AppState>, quick: Option<bool>) -> CmdRes
                         replaces: mf.replaces.clone(),
                         changelog: mf.changelog.clone(),
                         dir: m.dir.clone(),
-                        status: if quick { engine::quick_status(m, rec) } else { engine::mod_status(m, &roots, rec, &state.cache) },
+                        status: statuses.as_ref().and_then(|s| s.get(mi).cloned()).unwrap_or_else(|| engine::quick_status(m, rec)),
                     }
                 })
                 .collect();
@@ -229,17 +302,22 @@ async fn load_library(state: State<'_, AppState>, quick: Option<bool>) -> CmdRes
                 notes: g.def.notes.clone(),
                 dir: g.dir.clone(),
                 icon: art.icon.as_deref().and_then(cover_data_url),
-                checking: quick,
-                errors: g.errors.clone(),
-                workspace: if quick { None } else { install.as_ref().and_then(|i| workspace::scan(&i.path, g, &state.cache)) },
-                orphans: applied
-                    .map(|a| {
-                        a.iter()
-                            .filter(|(id, _)| g.get_mod(id).is_none())
-                            .map(|(id, r)| OrphanView { id: id.clone(), version: r.version.clone(), applied_at: r.applied_at, file_count: r.files.len() })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                checking: quick || statuses.is_none(),
+                unreadable: g.unreadable,
+                errors,
+                workspace: ws,
+                orphans: if g.unreadable {
+                    vec![]
+                } else {
+                    applied
+                        .map(|a| {
+                            a.iter()
+                                .filter(|(id, _)| g.get_mod(id).is_none())
+                                .map(|(id, r)| OrphanView { id: id.clone(), version: r.version.clone(), applied_at: r.applied_at, file_count: r.files.len() })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                },
                 install,
                 mods,
             });
@@ -257,12 +335,20 @@ async fn load_library(state: State<'_, AppState>, quick: Option<bool>) -> CmdRes
     })
 }
 
+/// Forgets which folders/games timed out this session so the next load tries them again.
+#[tauri::command]
+async fn retry_stuck(state: State<'_, AppState>) -> CmdResult<()> {
+    state.stuck.lock().unwrap().clear();
+    state.slow.lock().unwrap().clear();
+    Ok(())
+}
+
 /// Big background art for one game (vault cover.jpg, else Steam's library hero), loaded only
 /// for the game on screen.
 #[tauri::command]
 async fn game_art(state: State<'_, AppState>, game_id: String) -> CmdResult<Option<String>> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     if let Some(c) = game.cover.as_deref().and_then(cover_data_url) {
         return Ok(Some(c));
@@ -280,7 +366,7 @@ async fn game_art(state: State<'_, AppState>, game_id: String) -> CmdResult<Opti
 #[tauri::command]
 async fn apply_changes(state: State<'_, AppState>, game_id: String, request: ChangeRequest) -> CmdResult<ApplyReport> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let (_, libs) = steam_libraries(&store);
     let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
@@ -340,7 +426,7 @@ fn write_workspace(store: &Store, game: &VaultGame, install: &InstallView, cache
 #[tauri::command]
 async fn prepare_workspace(state: State<'_, AppState>, game_id: String) -> CmdResult<PathBuf> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let (_, libs) = steam_libraries(&store);
     let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
@@ -352,13 +438,14 @@ async fn prepare_workspace(state: State<'_, AppState>, game_id: String) -> CmdRe
 #[tauri::command]
 async fn upload_workspace_mod(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<String> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let (_, libs) = steam_libraries(&store);
     let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
     let version = workspace::upload(&install.path, game, &mod_id, &state.cache).map_err(err)?;
 
-    let vault = vault::load(&vault.root).map_err(err)?;
+    let skip = state.stuck.lock().unwrap().clone();
+    let (vault, _) = vault::load_resilient(&vault.root, VAULT_TIMEOUT, &skip).map_err(err)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let m = game.get_mod(&mod_id).ok_or("저장한 모드를 다시 읽지 못했어요")?;
     let roots = Roots::system(Some(install.path.clone()));
@@ -386,7 +473,7 @@ async fn upload_workspace_mod(state: State<'_, AppState>, game_id: String, mod_i
 #[tauri::command]
 async fn reset_workspace_mod(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<()> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let m = game.get_mod(&mod_id).ok_or("금고에 이 모드가 없어요")?;
     let (_, libs) = steam_libraries(&store);
@@ -422,7 +509,7 @@ async fn set_vault_path(state: State<'_, AppState>, path: String) -> CmdResult<V
     let Some(p) = vault::find_vault_near(&picked) else {
         return Ok(VaultPick { connected: false, path: vault::new_vault_location(&picked) });
     };
-    let v = vault::load(&p).map_err(err)?;
+    let (v, _) = vault::load_resilient(&p, VAULT_TIMEOUT, &Default::default()).map_err(err)?;
     let mut store = state.store.lock().unwrap();
     store.state.config.vault_path = Some(p.clone());
     store.state.config.vault_id = Some(v.info.id);
@@ -468,7 +555,7 @@ async fn set_game_path(state: State<'_, AppState>, game_id: String, path: Option
 #[tauri::command]
 async fn mark_verified(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<String> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let m = game.get_mod(&mod_id).ok_or("모드를 찾을 수 없어요")?;
     let (_, libs) = steam_libraries(&store);
@@ -482,7 +569,7 @@ async fn mark_verified(state: State<'_, AppState>, game_id: String, mod_id: Stri
 #[tauri::command]
 async fn create_mod(state: State<'_, AppState>, game_id: String, name: String, id: String) -> CmdResult<String> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let m = vault::create_mod(game, &name, &id).map_err(err)?;
     let _ = tauri_plugin_opener::open_path(m.dir.to_string_lossy().to_string(), None::<&str>);
@@ -492,7 +579,7 @@ async fn create_mod(state: State<'_, AppState>, game_id: String, name: String, i
 #[tauri::command]
 async fn create_game(state: State<'_, AppState>, def: GameDef) -> CmdResult<String> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     vault::create_game(&vault.root, def).map(|d| d.id).map_err(err)
 }
 
@@ -517,7 +604,7 @@ async fn launch_game(app_id: u32) -> CmdResult<()> {
 #[tauri::command]
 async fn git_status(state: State<'_, AppState>) -> CmdResult<GitStatus> {
     let mut store = state.store.lock().unwrap();
-    Ok(match resolve_vault(&mut store)? {
+    Ok(match resolve_vault(&state, &mut store)? {
         Some(v) => git::status(&v.root),
         None => GitStatus::default(),
     })
@@ -526,21 +613,21 @@ async fn git_status(state: State<'_, AppState>) -> CmdResult<GitStatus> {
 #[tauri::command]
 async fn git_backup(state: State<'_, AppState>, message: String) -> CmdResult<String> {
     let mut store = state.store.lock().unwrap();
-    let v = current_vault(&mut store)?;
+    let v = current_vault(&state, &mut store)?;
     git::backup(&v.root, &message).map_err(err)
 }
 
 #[tauri::command]
 async fn git_pull(state: State<'_, AppState>) -> CmdResult<String> {
     let mut store = state.store.lock().unwrap();
-    let v = current_vault(&mut store)?;
+    let v = current_vault(&state, &mut store)?;
     git::pull(&v.root).map_err(err)
 }
 
 #[tauri::command]
 async fn git_init(state: State<'_, AppState>, remote: Option<String>) -> CmdResult<String> {
     let mut store = state.store.lock().unwrap();
-    let v = current_vault(&mut store)?;
+    let v = current_vault(&state, &mut store)?;
     git::init(&v.root, remote.as_deref()).map_err(err)
 }
 
@@ -549,7 +636,7 @@ async fn git_init(state: State<'_, AppState>, remote: Option<String>) -> CmdResu
 #[tauri::command]
 async fn delete_mod(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<String> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let m = game.get_mod(&mod_id).ok_or("금고에 이 모드가 없어요")?;
     let deps: Vec<String> = vault::dependents_of(game, &mod_id).iter().map(|d| d.manifest.name.clone()).collect();
@@ -581,7 +668,8 @@ async fn delete_mod(state: State<'_, AppState>, game_id: String, mod_id: String)
     let dest = vault::trash_mod(&vault.root, game, &mod_id).map_err(err)?;
     if let Some(inst) = &install {
         let _ = workspace::remove_working_copy(&inst.path, &mod_id);
-        let vault = vault::load(&vault.root).map_err(err)?;
+        let skip = state.stuck.lock().unwrap().clone();
+    let (vault, _) = vault::load_resilient(&vault.root, VAULT_TIMEOUT, &skip).map_err(err)?;
         if let Some(g) = vault.game(&game_id) {
             if workspace::ws_dir(&inst.path).is_dir() {
                 let _ = write_workspace(&store, g, inst, &state.cache);
@@ -595,7 +683,7 @@ async fn delete_mod(state: State<'_, AppState>, game_id: String, mod_id: String)
 #[tauri::command]
 async fn discard_working_copy(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<()> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let (_, libs) = steam_libraries(&store);
     let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
@@ -606,7 +694,7 @@ async fn discard_working_copy(state: State<'_, AppState>, game_id: String, mod_i
 #[tauri::command]
 async fn remove_orphan(state: State<'_, AppState>, game_id: String, mod_id: String) -> CmdResult<ApplyReport> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let (_, libs) = steam_libraries(&store);
     let install = locate_game(&store, &game.def, &libs).ok_or("이 PC에서 게임 설치 폴더를 찾지 못했어요")?;
@@ -651,7 +739,7 @@ fn guide_paths(store: &Store, game: &VaultGame, libs: &[PathBuf]) -> (PathBuf, O
 #[tauri::command]
 async fn get_achievements(state: State<'_, AppState>, game_id: String) -> CmdResult<AchievementsView> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let (steam_root, libs) = steam_libraries(&store);
     let (vault_file, ws_file) = guide_paths(&store, game, &libs);
@@ -711,7 +799,7 @@ async fn get_achievements(state: State<'_, AppState>, game_id: String) -> CmdRes
 #[tauri::command]
 async fn save_incoming_guides(state: State<'_, AppState>, game_id: String) -> CmdResult<usize> {
     let mut store = state.store.lock().unwrap();
-    let vault = current_vault(&mut store)?;
+    let vault = current_vault(&state, &mut store)?;
     let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
     let (_, libs) = steam_libraries(&store);
     let (vault_file, ws_file) = guide_paths(&store, game, &libs);
@@ -729,12 +817,19 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             let store = Store::open(&dir).map_err(|e| e.to_string())?;
             let cache_file = dir.join("hash-cache.json");
-            app.manage(AppState { store: Mutex::new(store), cache: HashCache::load(&cache_file), cache_file });
+            app.manage(AppState {
+                store: Mutex::new(store),
+                cache: std::sync::Arc::new(HashCache::load(&cache_file)),
+                cache_file,
+                stuck: Default::default(),
+                slow: Default::default(),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             load_library,
             game_art,
+            retry_stuck,
             apply_changes,
             find_vaults,
             set_vault_path,

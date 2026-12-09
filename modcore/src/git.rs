@@ -29,18 +29,48 @@ fn git(dir: &Path, args: &[&str]) -> std::io::Result<(bool, String, String)> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let out = cmd.output()?;
-    Ok((
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        String::from_utf8_lossy(&out.stderr).trim().to_string(),
-    ))
+    // never hang the app on a stuck drive or a git prompt: give up after 30 seconds
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    let mut child = cmd.spawn()?;
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let read = |p: Option<std::process::ChildStdout>| std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut p) = p {
+            let _ = std::io::Read::read_to_string(&mut p, &mut s);
+        }
+        s
+    });
+    let out_t = read(out_pipe);
+    let err_t = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut p) = err_pipe {
+            let _ = std::io::Read::read_to_string(&mut p, &mut s);
+        }
+        s
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "git이 30초 안에 끝나지 않았어요"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    Ok((status.success(), stdout.trim().to_string(), stderr.trim().to_string()))
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<String> {
     match git(dir, args) {
         Ok((true, out, err)) => Ok(if out.is_empty() { err } else { out }),
         Ok((false, out, err)) => Err(Error::Invalid(format!("git {} 실패: {}", args[0], if err.is_empty() { out } else { err }))),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Error::Invalid(format!("git {}: 시간이 너무 오래 걸려서 멈췄어요", args[0]))),
         Err(_) => Err(Error::Invalid("git이 설치되어 있지 않아요 (https://git-scm.com)".into())),
     }
 }

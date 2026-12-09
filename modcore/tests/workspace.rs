@@ -180,3 +180,21 @@ fn trash_and_removed_state() {
     vault::trash_mod(&vroot, g, "a").unwrap();
     assert!(vault::stamp(1_796_268_720).starts_with("2026-12-03_"));
 }
+
+#[test]
+fn resilient_load_marks_skipped_games() {
+    let t = tempfile::tempdir().unwrap();
+    let vroot = t.path().join("ModVault");
+    vault::create(&vroot, "금고").unwrap();
+    w(&vroot.join("games/a/game.json"), r#"{ "name": "A" }"#);
+    w(&vroot.join("games/a/mods/m/mod.json"), r#"{ "name": "M" }"#);
+    w(&vroot.join("games/b/game.json"), r#"{ "name": "B" }"#);
+    let skip: std::collections::HashSet<_> = [vroot.join("games").join("b")].into_iter().collect();
+    let (v, stuck) = vault::load_resilient(&vroot, std::time::Duration::from_secs(5), &skip).unwrap();
+    assert_eq!(v.games.len(), 2);
+    assert_eq!(stuck, vec![vroot.join("games").join("b")]);
+    assert!(v.game("b").unwrap().unreadable);
+    assert_eq!(v.game("a").unwrap().mods.len(), 1);
+    let (v, stuck) = vault::load_resilient(&vroot, std::time::Duration::from_secs(5), &Default::default()).unwrap();
+    assert!(stuck.is_empty() && v.games.iter().all(|g| !g.unreadable));
+}

@@ -150,10 +150,24 @@ export function GamePage({ game, onRefresh, notify }: Props) {
 
       {game.errors.length > 0 && (
         <div className="banner error">
-          <strong>금고에서 읽지 못한 파일이 있어요</strong>
+          <strong>{game.unreadable ? "금고에서 이 게임을 읽지 못하고 있어요" : "금고에서 읽지 못한 파일이 있어요"}</strong>
           {game.errors.map((e, i) => (
             <span key={i}>{e}</span>
           ))}
+          {(game.unreadable || game.checking) && (
+            <span>
+              <button
+                className="link"
+                onClick={async () => {
+                  await api.retryStuck();
+                  notify("info", "다시 확인하는 중이에요");
+                  await onRefresh();
+                }}
+              >
+                다시 시도
+              </button>
+            </span>
+          )}
         </div>
       )}
 

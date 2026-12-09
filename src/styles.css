@@ -1522,3 +1522,13 @@ code {
 .hero-art img {
   animation: fade 0.35s ease-out;
 }
+
+.boot p {
+  margin: 0;
+  text-align: center;
+}
+.boot-slow {
+  margin-top: 8px !important;
+  font-size: 13px;
+  max-width: 420px;
+}

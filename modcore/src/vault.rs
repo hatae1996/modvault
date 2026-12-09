@@ -38,6 +38,8 @@ pub struct VaultGame {
     pub mods: Vec<VaultMod>,
     /// Problems found while reading (bad mod.json etc.), shown in the UI.
     pub errors: Vec<String>,
+    /// The folder didn't answer in time (see [`load_resilient`]); mods are unknown.
+    pub unreadable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -98,53 +100,131 @@ pub fn create(root: &Path, name: &str) -> Result<VaultInfo> {
 
 pub fn load(root: &Path) -> Result<Vault> {
     let info: VaultInfo = read_json(&root.join(VAULT_FILE))?;
-    let mut games = Vec::new();
-    let games_dir = root.join("games");
-    for dir in sorted_subdirs(&games_dir) {
-        let gf = dir.join(GAME_FILE);
-        if !gf.is_file() {
+    let mut games: Vec<VaultGame> = game_dirs(root).iter().filter_map(|d| load_game(d)).collect();
+    sort_games(&mut games);
+    Ok(Vault { root: root.to_path_buf(), info, games })
+}
+
+fn sort_games(games: &mut [VaultGame]) {
+    games.sort_by(|a, b| a.def.name.to_lowercase().cmp(&b.def.name.to_lowercase()));
+}
+
+pub fn game_dirs(root: &Path) -> Vec<PathBuf> {
+    sorted_subdirs(&root.join("games")).into_iter().filter(|d| d.join(GAME_FILE).is_file()).collect()
+}
+
+/// Reads one game folder (game.json + every mods/*/mod.json). None when it has no game.json.
+pub fn load_game(dir: &Path) -> Option<VaultGame> {
+    let gf = dir.join(GAME_FILE);
+    if !gf.is_file() {
+        return None;
+    }
+    let folder = dir_name(dir);
+    let mut errors = Vec::new();
+    let mut def: GameDef = match read_json(&gf) {
+        Ok(d) => d,
+        Err(e) => {
+            errors.push(e.to_string());
+            placeholder_def(&folder)
+        }
+    };
+    if def.id.trim().is_empty() {
+        def.id = folder.clone();
+    }
+    let cover = ["cover.jpg", "cover.png", "cover.webp", "cover.jpeg"].iter().map(|n| dir.join(n)).find(|p| p.is_file());
+    let mut mods = Vec::new();
+    for mdir in sorted_subdirs(&dir.join("mods")) {
+        if dir_name(&mdir).starts_with('.') {
+            continue; // temp folders from an upload in progress
+        }
+        let mf = mdir.join(MOD_FILE);
+        if !mf.is_file() {
             continue;
         }
-        let folder = dir_name(&dir);
-        let mut errors = Vec::new();
-        let mut def: GameDef = match read_json(&gf) {
-            Ok(d) => d,
-            Err(e) => {
-                errors.push(e.to_string());
-                GameDef { id: folder.clone(), name: folder.clone(), steam_app_id: None, install_dir: None, exe: None, accent: None, short: None, notes: None }
-            }
-        };
-        if def.id.trim().is_empty() {
-            def.id = folder.clone();
-        }
-        let cover = ["cover.jpg", "cover.png", "cover.webp", "cover.jpeg"].iter().map(|n| dir.join(n)).find(|p| p.is_file());
-        let mut mods = Vec::new();
-        for mdir in sorted_subdirs(&dir.join("mods")) {
-            if dir_name(&mdir).starts_with('.') {
-                continue; // temp folders from an upload in progress
-            }
-            let mf = mdir.join(MOD_FILE);
-            if !mf.is_file() {
-                continue;
-            }
-            match read_json::<ModManifest>(&mf) {
-                Ok(mut m) => {
-                    if m.id.trim().is_empty() {
-                        m.id = dir_name(&mdir);
-                    }
-                    if mods.iter().any(|x: &VaultMod| x.manifest.id == m.id) {
-                        errors.push(format!("모드 id '{}'가 중복됩니다 ({})", m.id, mdir.display()));
-                        continue;
-                    }
-                    mods.push(VaultMod { manifest: m, dir: mdir });
+        match read_json::<ModManifest>(&mf) {
+            Ok(mut m) => {
+                if m.id.trim().is_empty() {
+                    m.id = dir_name(&mdir);
                 }
-                Err(e) => errors.push(e.to_string()),
+                if mods.iter().any(|x: &VaultMod| x.manifest.id == m.id) {
+                    errors.push(format!("모드 id '{}'가 중복됩니다 ({})", m.id, mdir.display()));
+                    continue;
+                }
+                mods.push(VaultMod { manifest: m, dir: mdir });
             }
+            Err(e) => errors.push(e.to_string()),
         }
-        games.push(VaultGame { def, dir, cover, mods, errors });
     }
-    games.sort_by(|a, b| a.def.name.to_lowercase().cmp(&b.def.name.to_lowercase()));
-    Ok(Vault { root: root.to_path_buf(), info, games })
+    Some(VaultGame { def, dir: dir.to_path_buf(), cover, mods, errors, unreadable: false })
+}
+
+fn placeholder_def(folder: &str) -> GameDef {
+    GameDef { id: folder.into(), name: folder.into(), steam_app_id: None, install_dir: None, exe: None, accent: None, short: None, notes: None }
+}
+
+/// Message shown for a game folder Windows doesn't answer for.
+pub const UNREADABLE: &str = "금고에서 이 게임 폴더를 읽는 동안 드라이브가 응답하지 않아요. 드라이브 오류일 수 있어요. 탐색기에서 이 폴더가 열리는지 확인해 주세요";
+
+/// Like [`load`], but every game is read on its own thread, and a game folder that doesn't answer
+/// within `timeout` (a failing disk, a stuck network drive) is listed as unreadable instead of
+/// freezing everything. `skip`: folders already known to hang this session (not tried again).
+/// Returns the vault and the game folders that timed out.
+pub fn load_resilient(root: &Path, timeout: std::time::Duration, skip: &std::collections::HashSet<PathBuf>) -> Result<(Vault, Vec<PathBuf>)> {
+    use std::sync::mpsc;
+    let deadline = std::time::Instant::now() + timeout;
+    let (tx, rx) = mpsc::channel();
+    {
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let r = read_json::<VaultInfo>(&root.join(VAULT_FILE)).map(|i| (i, game_dirs(&root)));
+            let _ = tx.send(r);
+        });
+    }
+    let (info, dirs) = rx
+        .recv_timeout(timeout)
+        .map_err(|_| Error::Invalid("금고 폴더가 응답하지 않아요. 드라이브 연결이나 오류를 확인해 주세요".into()))??;
+
+    let (tx, rx) = mpsc::channel();
+    let mut pending: Vec<PathBuf> = Vec::new();
+    for d in &dirs {
+        if skip.contains(d) {
+            continue;
+        }
+        pending.push(d.clone());
+        let tx = tx.clone();
+        let d = d.clone();
+        std::thread::spawn(move || {
+            let g = load_game(&d);
+            let _ = tx.send((d, g));
+        });
+    }
+    drop(tx);
+    let mut games = Vec::new();
+    while !pending.is_empty() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok((d, g)) => {
+                pending.retain(|p| p != &d);
+                games.extend(g);
+            }
+            Err(_) => break,
+        }
+    }
+    let mut stuck: Vec<PathBuf> = dirs.iter().filter(|d| skip.contains(*d)).cloned().collect();
+    stuck.extend(pending);
+    for d in &stuck {
+        let folder = dir_name(d);
+        games.push(VaultGame {
+            def: placeholder_def(&folder),
+            dir: d.clone(),
+            cover: None,
+            mods: vec![],
+            errors: vec![UNREADABLE.into()],
+            unreadable: true,
+        });
+    }
+    sort_games(&mut games);
+    Ok((Vault { root: root.to_path_buf(), info, games }, stuck))
 }
 
 fn sorted_subdirs(p: &Path) -> Vec<PathBuf> {
