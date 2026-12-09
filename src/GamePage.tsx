@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, isTauri, pickFolder, type GameView, type ModView } from "./api";
 import type { Notify } from "./App";
 import { ConfirmModal, NewModModal } from "./Modals";
@@ -185,7 +185,7 @@ export function GamePage({ game, onRefresh, notify }: Props) {
               <span className="mods-summary">{game.mods.length ? `${game.mods.length}개 중 ${onCount}개 켜짐` : ""}</span>
               <div className="spacer" />
               {updatable.length > 1 && (
-                <button className="btn small primary" disabled={busy || !game.install} onClick={() => run("all", updatable.map((m) => m.id), [])}>
+                <button className="btn small primary" disabled={busy || !game.install || game.checking} onClick={() => run("all", updatable.map((m) => m.id), [])}>
                   {busyId === "all" ? "업데이트 중…" : `모두 업데이트 (${updatable.length})`}
                 </button>
               )}
@@ -197,7 +197,11 @@ export function GamePage({ game, onRefresh, notify }: Props) {
               </button>
             </header>
             <p className="mods-hint">
-              {game.install ? "스위치를 끄면 이 PC의 게임에서만 빠지고, 금고에는 그대로 남아요. 언제든 다시 켤 수 있어요." : "이 PC에서 게임 설치 폴더를 찾아야 모드를 켜고 끌 수 있어요."}
+              {game.checking
+                ? "모드 파일 상태를 확인하는 중이에요. 끝나면 스위치를 쓸 수 있어요."
+                : game.install
+                  ? "스위치를 끄면 이 PC의 게임에서만 빠지고, 금고에는 그대로 남아요. 언제든 다시 켤 수 있어요."
+                  : "이 PC에서 게임 설치 폴더를 찾아야 모드를 켜고 끌 수 있어요."}
             </p>
 
             {game.mods.length === 0 ? (
@@ -217,7 +221,7 @@ export function GamePage({ game, onRefresh, notify }: Props) {
                     m={m}
                     game={game}
                     working={busyId === m.id || (busyId === "all" && shouldUpdate(m))}
-                    disabled={!game.install || busy}
+                    disabled={!game.install || busy || game.checking}
                     canUpdate={shouldUpdate(m)}
                     expanded={open === m.id}
                     onToggle={() => toggle(m)}
@@ -329,7 +333,19 @@ export function GamePage({ game, onRefresh, notify }: Props) {
 
 function Hero({ game, onChangePath, onResetPath, notify }: { game: GameView; onChangePath: () => void; onResetPath: () => void; notify: Notify }) {
   const [imgOk, setImgOk] = useState(true);
-  const art = game.cover ?? game.hero ?? steamArt(game.steamAppId, "hero");
+  const [local, setLocal] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    api
+      .gameArt(game.id)
+      .then((a) => alive && setLocal(a))
+      .catch(() => alive && setLocal(null));
+    return () => {
+      alive = false;
+    };
+  }, [game.id]);
+  // local Steam art first; the web copy only if there is none (undefined = still loading)
+  const art = local === undefined ? null : (local ?? steamArt(game.steamAppId, "hero"));
   const inst = game.install;
   return (
     <header className="hero">

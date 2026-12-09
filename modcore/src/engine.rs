@@ -60,29 +60,107 @@ impl Roots {
 
 // ---------------------------------------------------------------- hashing
 
-/// blake3 hashes, cached by (size, mtime) so refreshing the list stays fast.
+/// blake3 hashes, cached by (size, mtime). The cache can be saved to disk so the next app start
+/// doesn't have to read every mod and game file again (big files on a USB drive are slow).
 #[derive(Default)]
-pub struct HashCache(Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, String)>>);
+pub struct HashCache {
+    map: Mutex<HashMap<PathBuf, (u64, u64, String)>>,
+    dirty: std::sync::atomic::AtomicBool,
+}
+
+fn mtime_ns(meta: &fs::Metadata) -> Option<u64> {
+    meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_nanos() as u64)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CacheEntry {
+    p: PathBuf,
+    l: u64,
+    m: u64,
+    h: String,
+}
 
 impl HashCache {
     pub fn hash(&self, p: &Path) -> Result<String> {
         let meta = fs::metadata(p).map_err(|e| Error::io(p, e))?;
-        let (len, mtime) = (meta.len(), meta.modified().ok());
-        if let Some((l, m, h)) = self.0.lock().unwrap().get(p) {
-            if *l == len && *m == mtime && mtime.is_some() {
-                return Ok(h.clone());
+        let (len, mtime) = (meta.len(), mtime_ns(&meta));
+        if let Some(m) = mtime {
+            if let Some((l, cm, h)) = self.map.lock().unwrap().get(p) {
+                if *l == len && *cm == m {
+                    return Ok(h.clone());
+                }
             }
         }
         let mut f = fs::File::open(p).map_err(|e| Error::io(p, e))?;
         let mut hasher = blake3::Hasher::new();
-        io::copy(&mut f, &mut hasher).map_err(|e| Error::io(p, e))?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = io::Read::read(&mut f, &mut buf).map_err(|e| Error::io(p, e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
         let h = hasher.finalize().to_hex().to_string();
-        self.0.lock().unwrap().insert(p.to_path_buf(), (len, mtime, h.clone()));
+        if let Some(m) = mtime {
+            self.map.lock().unwrap().insert(p.to_path_buf(), (len, m, h.clone()));
+            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(h)
     }
 
     pub fn forget(&self, p: &Path) {
-        self.0.lock().unwrap().remove(p);
+        if self.map.lock().unwrap().remove(p).is_some() {
+            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Loads a cache saved by [`HashCache::save`]; a missing or broken file gives an empty cache.
+    pub fn load(file: &Path) -> HashCache {
+        let entries: Vec<CacheEntry> = fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        HashCache {
+            map: Mutex::new(entries.into_iter().map(|e| (e.p, (e.l, e.m, e.h))).collect()),
+            dirty: Default::default(),
+        }
+    }
+
+    /// Writes the cache when something changed, dropping files that no longer exist.
+    pub fn save(&self, file: &Path) -> Result<()> {
+        if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
+        let entries: Vec<CacheEntry> = {
+            let mut map = self.map.lock().unwrap();
+            map.retain(|p, _| p.exists());
+            map.iter().map(|(p, (l, m, h))| CacheEntry { p: p.clone(), l: *l, m: *m, h: h.clone() }).collect()
+        };
+        let text = serde_json::to_vec(&entries).map_err(|e| Error::Json(file.to_path_buf(), e.to_string()))?;
+        let tmp = file.with_extension("tmp");
+        fs::write(&tmp, text).map_err(|e| Error::io(&tmp, e))?;
+        fs::rename(&tmp, file).map_err(|e| Error::io(file, e))
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.lock().unwrap().len()
+    }
+}
+
+/// Status without reading any file contents: only what this PC's records say. Used to show the
+/// library instantly; the full check follows in the background.
+pub fn quick_status(m: &VaultMod, record: Option<&AppliedMod>) -> ModStatus {
+    let files = mod_files(m).ok();
+    ModStatus {
+        state: if record.is_some() { ApplyState::Applied } else { ApplyState::NotApplied },
+        outdated: record.is_some_and(|r| r.version != m.manifest.version),
+        damaged: false,
+        damaged_files: vec![],
+        applied_version: record.map(|r| r.version.clone()),
+        applied_at: record.map(|r| r.applied_at),
+        applied_game_build: record.and_then(|r| r.game_build.clone()),
+        file_count: files.as_ref().map_or(0, |f| f.len()),
+        total_size: files.as_ref().map_or(0, |f| f.iter().map(|x| x.size).sum()),
+        files: vec![],
+        error: None,
     }
 }
 

@@ -238,3 +238,26 @@ fn new_vault_placement() {
     assert_eq!(v.games.len(), 3);
     assert_eq!(v.game("repo").unwrap().def.steam_app_id, Some(3241660));
 }
+
+#[test]
+fn hash_cache_survives_restart() {
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("big.pak");
+    w(&f, "contents");
+    let file = t.path().join("hash-cache.json");
+    let c = HashCache::default();
+    let h = c.hash(&f).unwrap();
+    c.save(&file).unwrap();
+    let c2 = HashCache::load(&file);
+    assert_eq!(c2.len(), 1);
+    assert_eq!(c2.hash(&f).unwrap(), h);
+    // a changed file is hashed again
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    w(&f, "other contents");
+    assert_ne!(c2.hash(&f).unwrap(), h);
+    // deleted files are dropped on save
+    fs::remove_file(&f).unwrap();
+    c2.save(&file).unwrap();
+    assert_eq!(HashCache::load(&file).len(), 0);
+    assert_eq!(HashCache::load(&t.path().join("missing.json")).len(), 0);
+}

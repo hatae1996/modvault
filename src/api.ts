@@ -73,9 +73,9 @@ export interface GameView {
   short: string | null;
   notes: string | null;
   dir: string;
-  cover: string | null;
   icon: string | null;
-  hero: string | null;
+  /** true while only the quick status is known; the full check is still running */
+  checking: boolean;
   errors: string[];
   install: InstallView | null;
   mods: ModView[];
@@ -183,7 +183,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 export const api = {
-  loadLibrary: () => call<Library>("load_library"),
+  loadLibrary: (quick = false) => call<Library>("load_library", { quick }),
+  gameArt: (gameId: string) => call<string | null>("game_art", { gameId }),
   applyChanges: (gameId: string, request: ChangeRequest) => call<ApplyReport>("apply_changes", { gameId, request }),
   findVaults: () => call<FoundVault[]>("find_vaults"),
   setVaultPath: (path: string) => call<{ connected: boolean; path: string }>("set_vault_path", { path }),

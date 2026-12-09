@@ -1518,3 +1518,7 @@ code {
   color: var(--muted);
   font-size: 12.5px;
 }
+
+.hero-art img {
+  animation: fade 0.35s ease-out;
+}

@@ -53,9 +53,8 @@ const lib: Library = {
       dir: "E:\\ModVault\\games\\phasmophobia",
       workspace: null,
       orphans: [],
-      cover: null,
       icon: null,
-      hero: null,
+      checking: false,
       errors: [],
       install: { path: "D:\\SteamLibrary\\steamapps\\common\\Phasmophobia", source: "steam", buildId: "20877120", lastUpdated: now() - 9 * DAY, fullyInstalled: true, exeFound: true },
       mods: [
@@ -100,9 +99,8 @@ const lib: Library = {
           { id: "loot-radar", name: "전리품 레이더", version: "0.1.0", vaultVersion: null, state: "new", fileCount: 1, changelogTop: "근처 귀중품 위치를 화면 가장자리에 표시", error: null },
         ],
       },
-      cover: null,
       icon: null,
-      hero: null,
+      checking: false,
       errors: [],
       install: { path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\REPO", source: "steam", buildId: "21034410", lastUpdated: now() - 2 * DAY, fullyInstalled: true, exeFound: true },
       mods: [
@@ -157,9 +155,8 @@ const lib: Library = {
           { id: "korean", name: "REKA 한글 번역", version: "1.5.0", vaultVersion: "1.4.0", state: "changed", fileCount: 6, changelogTop: "게임 1.0.4 대사 변경분 반영, 바뀐 en.json 다시 번역", error: null },
         ],
       },
-      cover: null,
       icon: null,
-      hero: null,
+      checking: false,
       errors: [],
       install: { path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\REKA", source: "steam", buildId: "21102233", lastUpdated: now() - 1 * DAY, fullyInstalled: true, exeFound: true },
       mods: [
@@ -252,6 +249,8 @@ export async function demoInvoke<T>(cmd: string, args: Record<string, unknown>):
       w.vaultVersion = w.version;
       return out(`v${w.version}을 금고에 저장하고, 게임에 들어 있는 파일을 이 PC의 적용 기록으로 등록했어요`);
     }
+    case "game_art":
+      return out(null);
     case "get_achievements": {
       const ic = null;
       const items: import("./api").Achievement[] = [

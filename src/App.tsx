@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type GitStatus, type Library } from "./api";
 import { Sidebar } from "./Sidebar";
 import { GamePage } from "./GamePage";
@@ -28,21 +28,42 @@ export default function App() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 9000 : 5000);
   }, []);
 
+  const fullLoad = useRef<Promise<void> | null>(null);
+  const lastFull = useRef(0);
+
+  /** Full check (reads files when they changed). Concurrent calls share one run. */
   const refresh = useCallback(async () => {
-    try {
-      const [l, g] = await Promise.all([api.loadLibrary(), api.gitStatus().catch(() => null)]);
-      setLib(l);
-      setGit(g);
-    } catch (e) {
-      notify("error", "라이브러리를 불러오지 못했어요", [String(e)]);
-    } finally {
-      setLoading(false);
-    }
+    if (fullLoad.current) return fullLoad.current;
+    const run = (async () => {
+      try {
+        const [l, g] = await Promise.all([api.loadLibrary(false), api.gitStatus().catch(() => null)]);
+        setLib(l);
+        setGit(g);
+        lastFull.current = Date.now();
+      } catch (e) {
+        notify("error", "라이브러리를 불러오지 못했어요", [String(e)]);
+      } finally {
+        setLoading(false);
+        fullLoad.current = null;
+      }
+    })();
+    fullLoad.current = run;
+    return run;
   }, [notify]);
 
   useEffect(() => {
-    refresh();
-    const onFocus = () => refresh();
+    // 1) show the library right away from this PC's records, 2) verify files in the background
+    api
+      .loadLibrary(true)
+      .then((l) => {
+        setLib((cur) => cur ?? l);
+        setLoading(false);
+      })
+      .catch(() => {})
+      .finally(() => refresh());
+    const onFocus = () => {
+      if (Date.now() - lastFull.current > 30_000) refresh();
+    };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [refresh]);

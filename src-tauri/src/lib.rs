@@ -17,6 +17,14 @@ use tauri::{Manager, State};
 struct AppState {
     store: Mutex<Store>,
     cache: HashCache,
+    cache_file: PathBuf,
+}
+
+impl AppState {
+    /// Keeps file hashes for the next start, so unchanged files are never read twice.
+    fn save_cache(&self) {
+        let _ = self.cache.save(&self.cache_file);
+    }
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -67,10 +75,10 @@ struct GameView {
     short: Option<String>,
     notes: Option<String>,
     dir: PathBuf,
-    cover: Option<String>,
-    /// Steam's own library icon and background art, read from the local Steam cache.
+    /// Steam's own library icon, read from the local Steam cache.
     icon: Option<String>,
-    hero: Option<String>,
+    /// true while only the quick status is known (full check still running)
+    checking: bool,
     errors: Vec<String>,
     install: Option<InstallView>,
     mods: Vec<ModView>,
@@ -172,7 +180,8 @@ fn cover_data_url(p: &Path) -> Option<String> {
 // ------------------------------------------------------------------ commands
 
 #[tauri::command]
-async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
+async fn load_library(state: State<'_, AppState>, quick: Option<bool>) -> CmdResult<Library> {
+    let quick = quick.unwrap_or(false);
     let mut store = state.store.lock().unwrap();
     let (vault, vault_error) = match resolve_vault(&mut store) {
         Ok(v) => (v, None),
@@ -207,7 +216,7 @@ async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
                         replaces: mf.replaces.clone(),
                         changelog: mf.changelog.clone(),
                         dir: m.dir.clone(),
-                        status: engine::mod_status(m, &roots, rec, &state.cache),
+                        status: if quick { engine::quick_status(m, rec) } else { engine::mod_status(m, &roots, rec, &state.cache) },
                     }
                 })
                 .collect();
@@ -219,11 +228,10 @@ async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
                 short: g.def.short.clone(),
                 notes: g.def.notes.clone(),
                 dir: g.dir.clone(),
-                cover: g.cover.as_deref().and_then(cover_data_url),
                 icon: art.icon.as_deref().and_then(cover_data_url),
-                hero: art.hero.as_deref().or(art.header.as_deref()).and_then(cover_data_url),
+                checking: quick,
                 errors: g.errors.clone(),
-                workspace: install.as_ref().and_then(|i| workspace::scan(&i.path, g, &state.cache)),
+                workspace: if quick { None } else { install.as_ref().and_then(|i| workspace::scan(&i.path, g, &state.cache)) },
                 orphans: applied
                     .map(|a| {
                         a.iter()
@@ -237,12 +245,35 @@ async fn load_library(state: State<'_, AppState>) -> CmdResult<Library> {
             });
         }
     }
+    if !quick {
+        state.save_cache();
+    }
     Ok(Library {
         vault: vault.map(|v| VaultView { id: v.info.id, name: v.info.name, path: v.root }),
         vault_error,
         steam_root,
         data_dir: store.dir.clone(),
         games,
+    })
+}
+
+/// Big background art for one game (vault cover.jpg, else Steam's library hero), loaded only
+/// for the game on screen.
+#[tauri::command]
+async fn game_art(state: State<'_, AppState>, game_id: String) -> CmdResult<Option<String>> {
+    let mut store = state.store.lock().unwrap();
+    let vault = current_vault(&mut store)?;
+    let game = vault.game(&game_id).ok_or("게임을 찾을 수 없어요")?;
+    if let Some(c) = game.cover.as_deref().and_then(cover_data_url) {
+        return Ok(Some(c));
+    }
+    let (root, _) = steam_libraries(&store);
+    Ok(match (root, game.def.steam_app_id) {
+        (Some(r), Some(id)) => {
+            let art = steam::local_art(&r, id);
+            art.hero.as_deref().or(art.header.as_deref()).and_then(cover_data_url)
+        }
+        _ => None,
     })
 }
 
@@ -266,7 +297,9 @@ async fn apply_changes(state: State<'_, AppState>, game_id: String, request: Cha
         store.state.applied.insert(game_id.clone(), a.clone());
         store.save()
     };
-    let report = engine::apply_changes(&ctx, &mut applied, &request, &mut persist).map_err(err)?;
+    let report = engine::apply_changes(&ctx, &mut applied, &request, &mut persist).map_err(err);
+    state.save_cache();
+    let report = report?;
     // keep the status table in the Claude workspace current
     if workspace::ws_dir(&install.path).is_dir() {
         let _ = write_workspace(&store, game, &install, &state.cache);
@@ -695,11 +728,13 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let store = Store::open(&dir).map_err(|e| e.to_string())?;
-            app.manage(AppState { store: Mutex::new(store), cache: HashCache::default() });
+            let cache_file = dir.join("hash-cache.json");
+            app.manage(AppState { store: Mutex::new(store), cache: HashCache::load(&cache_file), cache_file });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             load_library,
+            game_art,
             apply_changes,
             find_vaults,
             set_vault_path,
