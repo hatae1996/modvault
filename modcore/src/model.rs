@@ -137,6 +137,9 @@ pub struct ModManifest {
     /// offers to remove them from the vault.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
+    /// Group shown in the app's mod grid, e.g. "화면 표시". Mods without one go under "기타".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     /// Empty = `[{ "from": "files", "root": "game", "to": "" }]`.
     #[serde(default)]
     pub install: Vec<InstallRule>,

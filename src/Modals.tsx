@@ -3,7 +3,7 @@ import { api, isTauri, pickFolder, type GameView, type GitStatus, type Library }
 import type { Notify } from "./App";
 import { ago } from "./util";
 
-function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, wide, header }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; header?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -14,7 +14,7 @@ function Modal({ title, onClose, children, wide }: { title: string; onClose: () 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
-        <h2 className="modal-title">{title}</h2>
+        {header ?? <h2 className="modal-title">{title}</h2>}
         {children}
       </div>
     </div>

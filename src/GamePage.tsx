@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, isTauri, pickFolder, type GameView, type ModView } from "./api";
 import type { Notify } from "./App";
-import { ConfirmModal, NewModModal } from "./Modals";
+import { ConfirmModal, Modal, NewModModal } from "./Modals";
 import { ClaudePanel } from "./ClaudePanel";
 import { AchievementsTab } from "./AchievementsTab";
 import { ago, buildMismatch, bytes, date, DEFAULT_ACCENT, isOn, needsUpdate, steamArt } from "./util";
@@ -143,6 +143,8 @@ export function GamePage({ game, onRefresh, notify }: Props) {
   };
 
   const onCount = game.mods.filter(isOn).length;
+  const groups = useMemo(() => groupMods(game.mods), [game.mods]);
+  const opened = open ? byId.get(open) ?? null : null;
 
   return (
     <div className="game-page" style={{ ["--accent" as string]: accent }}>
@@ -210,13 +212,11 @@ export function GamePage({ game, onRefresh, notify }: Props) {
                 새 모드 만들기
               </button>
             </header>
-            <p className="mods-hint">
-              {game.checking
-                ? "모드 파일 상태를 확인하는 중이에요. 끝나면 스위치를 쓸 수 있어요."
-                : game.install
-                  ? "스위치를 끄면 이 PC의 게임에서만 빠지고, 금고에는 그대로 남아요. 언제든 다시 켤 수 있어요."
-                  : "이 PC에서 게임 설치 폴더를 찾아야 모드를 켜고 끌 수 있어요."}
-            </p>
+            {(game.checking || !game.install) && (
+              <p className="mods-hint">
+                {game.checking ? "모드 파일 상태를 확인하는 중이에요. 끝나면 켜고 끌 수 있어요." : "이 PC에서 게임 설치 폴더를 찾아야 모드를 켜고 끌 수 있어요."}
+              </p>
+            )}
 
             {game.mods.length === 0 ? (
               <div className="mods-empty">
@@ -228,29 +228,29 @@ export function GamePage({ game, onRefresh, notify }: Props) {
                 </p>
               </div>
             ) : (
-              <ul className="mod-list">
-                {game.mods.map((m) => (
-                  <ModRow
-                    key={m.id}
-                    m={m}
-                    game={game}
-                    working={busyId === m.id || (busyId === "all" && shouldUpdate(m))}
-                    disabled={!game.install || busy || game.checking}
-                    canUpdate={shouldUpdate(m)}
-                    expanded={open === m.id}
-                    onToggle={() => toggle(m)}
-                    onUpdate={() => run(m.id, [m.id], [])}
-                    onExpand={() => setOpen(open === m.id ? null : m.id)}
-                    byId={byId}
-                    claudeBusy={claudeBusy.has(m.id)}
-                    mergedParts={m.replaces.map((r) => byId.get(r)).filter((x): x is ModView => !!x)}
-                    onDelete={() => setConfirmDelete([m])}
-                    onCleanup={(parts) => setConfirmDelete(parts)}
-                    onRefresh={onRefresh}
-                    notify={notify}
-                  />
+              <div className="mod-groups">
+                {groups.map(([cat, mods]) => (
+                  <section key={cat} className="mod-group" aria-label={cat}>
+                    {groups.length > 1 && (
+                      <h3 className="group-title">
+                        {cat} <span className="num">{mods.length}</span>
+                      </h3>
+                    )}
+                    <ul className="tile-grid">
+                      {mods.map((m) => (
+                        <ModTile
+                          key={m.id}
+                          m={m}
+                          accent={accent}
+                          working={busyId === m.id || (busyId === "all" && shouldUpdate(m))}
+                          flag={tileFlag(m, game, shouldUpdate(m), claudeBusy.has(m.id))}
+                          onOpen={() => setOpen(m.id)}
+                        />
+                      ))}
+                    </ul>
+                  </section>
                 ))}
-              </ul>
+              </div>
             )}
 
             {game.orphans.length > 0 && (
@@ -279,6 +279,33 @@ export function GamePage({ game, onRefresh, notify }: Props) {
             )}
           </section>
         </>
+      )}
+
+      {opened && (
+        <ModSheet
+          m={opened}
+          game={game}
+          accent={accent}
+          working={busyId === opened.id || (busyId === "all" && shouldUpdate(opened))}
+          disabled={!game.install || busy || game.checking}
+          canUpdate={shouldUpdate(opened)}
+          onClose={() => setOpen(null)}
+          onToggle={() => toggle(opened)}
+          onUpdate={() => run(opened.id, [opened.id], [])}
+          byId={byId}
+          claudeBusy={claudeBusy.has(opened.id)}
+          mergedParts={opened.replaces.map((r) => byId.get(r)).filter((x): x is ModView => !!x)}
+          onDelete={() => {
+            setOpen(null);
+            setConfirmDelete([opened]);
+          }}
+          onCleanup={(parts) => {
+            setOpen(null);
+            setConfirmDelete(parts);
+          }}
+          onRefresh={onRefresh}
+          notify={notify}
+        />
       )}
 
       {confirmDelete && (
@@ -426,16 +453,16 @@ function Hero({ game, onChangePath, onResetPath, notify }: { game: GameView; onC
   );
 }
 
-interface RowProps {
+interface SheetProps {
   m: ModView;
   game: GameView;
+  accent: string;
   working: boolean;
   disabled: boolean;
   canUpdate: boolean;
-  expanded: boolean;
+  onClose: () => void;
   onToggle: () => void;
   onUpdate: () => void;
-  onExpand: () => void;
   byId: Map<string, ModView>;
   claudeBusy: boolean;
   /** mods this one was merged from that are still in the vault */
@@ -446,8 +473,8 @@ interface RowProps {
   notify: Notify;
 }
 
-function ModRow(props: RowProps) {
-  const { m, game, working, disabled, canUpdate, expanded, onToggle, onUpdate, onExpand, byId, claudeBusy, mergedParts, onDelete, onCleanup, onRefresh, notify } = props;
+function ModSheet(props: SheetProps) {
+  const { m, game, accent, working, disabled, canUpdate, onClose, onToggle, onUpdate, byId, claudeBusy, mergedParts, onDelete, onCleanup, onRefresh, notify } = props;
   const s = m.status;
   const on = isOn(m);
   const mismatch = on && buildMismatch(m, game);
@@ -462,70 +489,65 @@ function ModRow(props: RowProps) {
     }
   };
 
-  return (
-    <li className={`mod ${on ? "is-on" : "is-off"} ${working ? "working" : ""} ${expanded ? "expanded" : ""}`}>
-      <div className="mod-main">
-        <button
-          className={`switch ${on ? "on" : ""} ${working ? "working" : ""}`}
-          role="switch"
-          aria-checked={on}
-          aria-label={`${m.name} ${on ? "끄기" : "켜기"}`}
-          disabled={disabled}
-          onClick={onToggle}
-          title={on ? "끄면 이 PC의 게임에서 빠져요 (금고엔 남아요)" : "켜면 이 PC의 게임에 들어가요"}
-        >
-          <span className="knob" />
-        </button>
-        <div className="mod-text">
-          <div className="mod-title-line">
-            <span className="mod-name" onClick={onExpand}>
-              {m.name}
-            </span>
-            <span className="mod-version num">v{m.version}</span>
-            {working && <span className="pending-label">처리 중…</span>}
-          </div>
-          {m.description && <p className="mod-desc">{m.description}</p>}
-          <div className="badges">
-            <StateBadge m={m} />
-            {claudeBusy && (
-              <span className="badge claude" title="위 Claude 작업에서 금고에 저장하면 이 PC의 상태도 함께 맞춰져요">
-                Claude 작업본을 금고에 저장하기 전
-              </span>
-            )}
-            {s.state === "applied" && s.outdated && (
-              <span className="badge warn">{s.appliedVersion && s.appliedVersion !== m.version ? `새 버전 (이 PC는 v${s.appliedVersion})` : "새 버전 있음 (파일 변경)"}</span>
-            )}
-            {s.damaged && <span className="badge bad">게임 업데이트로 파일 {s.damagedFiles.length}개가 바뀜</span>}
-            {mismatch && (
-              <span className="badge warn-outline" title={`이 모드는 빌드 ${m.gameBuild}에서 확인됨. 지금 설치된 빌드는 ${game.install?.buildId}`}>
-                게임 업데이트 후 확인 안 됨
-              </span>
-            )}
-            {m.requires.length > 0 && <span className="badge plain">필요: {m.requires.map((r) => byId.get(r)?.name ?? r).join(", ")}</span>}
-            {mergedParts.length > 0 && (
-              <span className="badge merge">
-                합쳐진 모드가 아직 금고에 있어요: {mergedParts.map((x) => x.name).join(", ")}{" "}
-                <button className="link inline" disabled={disabled} onClick={() => onCleanup(mergedParts)}>
-                  금고에서 정리
-                </button>
-              </span>
-            )}
-            {s.error && <span className="badge bad">{s.error}</span>}
-          </div>
+  const header = (
+    <div className="sheet-head">
+      <ModIcon m={m} accent={accent} size={60} />
+      <div className="sheet-title">
+        <h2>{m.name}</h2>
+        <div className="sheet-sub">
+          <span className="num">v{m.version}</span>
+          <StateBadge m={m} />
+          {working && <span className="pending-label">처리 중…</span>}
         </div>
+      </div>
+      <button
+        className={`switch ${on ? "on" : ""} ${working ? "working" : ""}`}
+        role="switch"
+        aria-checked={on}
+        aria-label={`${m.name} ${on ? "끄기" : "켜기"}`}
+        disabled={disabled}
+        onClick={onToggle}
+        title={on ? "끄면 이 PC의 게임에서 빠져요 (금고엔 남아요)" : "켜면 이 PC의 게임에 들어가요"}
+      >
+        <span className="knob" />
+      </button>
+    </div>
+  );
+
+  return (
+    <Modal title={m.name} onClose={onClose} wide header={header}>
+      {m.description && <p className="sheet-desc">{m.description}</p>}
+      <div className="badges">
+        {claudeBusy && (
+          <span className="badge claude" title="위 Claude 작업에서 금고에 저장하면 이 PC의 상태도 함께 맞춰져요">
+            Claude 작업본을 금고에 저장하기 전
+          </span>
+        )}
+        {s.state === "applied" && s.outdated && (
+          <span className="badge warn">{s.appliedVersion && s.appliedVersion !== m.version ? `새 버전 (이 PC는 v${s.appliedVersion})` : "새 버전 있음 (파일 변경)"}</span>
+        )}
+        {s.damaged && <span className="badge bad">게임 업데이트로 파일 {s.damagedFiles.length}개가 바뀜</span>}
+        {mismatch && (
+          <span className="badge warn-outline" title={`이 모드는 빌드 ${m.gameBuild}에서 확인됨. 지금 설치된 빌드는 ${game.install?.buildId}`}>
+            게임 업데이트 후 확인 안 됨
+          </span>
+        )}
+        {m.requires.length > 0 && <span className="badge plain">필요: {m.requires.map((r) => byId.get(r)?.name ?? r).join(", ")}</span>}
+        {mergedParts.length > 0 && (
+          <span className="badge merge">
+            합쳐진 모드가 아직 금고에 있어요: {mergedParts.map((x) => x.name).join(", ")}{" "}
+            <button className="link inline" disabled={disabled} onClick={() => onCleanup(mergedParts)}>
+              금고에서 정리
+            </button>
+          </span>
+        )}
+        {s.error && <span className="badge bad">{s.error}</span>}
         {canUpdate && (
           <button className="btn small primary" disabled={disabled} onClick={onUpdate}>
             {s.damaged && !s.outdated ? "복구" : "업데이트"}
           </button>
         )}
-        <button className="expand" onClick={onExpand} aria-expanded={expanded} aria-label={`${m.name} 자세히`}>
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
       </div>
-
-      {expanded && (
         <div className="mod-details">
           <div className="details-grid">
             <dl className="facts">
@@ -598,8 +620,7 @@ function ModRow(props: RowProps) {
             </button>
           </div>
         </div>
-      )}
-    </li>
+    </Modal>
   );
 }
 
@@ -616,4 +637,71 @@ function StateBadge({ m }: { m: ModView }) {
     default:
       return <span className="badge off">꺼짐</span>;
   }
+}
+
+/** "운전 보조 (CarAssist)" -> "운전 보조": the part in brackets is only for the details. */
+function shortName(name: string) {
+  const t = name.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  return t || name;
+}
+
+const OTHER = "기타";
+
+/** Category groups, biggest first; mods without a category go last. */
+function groupMods(mods: ModView[]): [string, ModView[]][] {
+  const map = new Map<string, ModView[]>();
+  for (const m of mods) {
+    const c = m.category?.trim() || OTHER;
+    if (!map.has(c)) map.set(c, []);
+    map.get(c)!.push(m);
+  }
+  for (const list of map.values()) list.sort((a, b) => shortName(a.name).localeCompare(shortName(b.name), "ko"));
+  return [...map.entries()].sort(([a, x], [b, y]) => {
+    if (a === OTHER) return 1;
+    if (b === OTHER) return -1;
+    return y.length - x.length || a.localeCompare(b, "ko");
+  });
+}
+
+type Flag = "bad" | "warn" | "claude" | null;
+
+function tileFlag(m: ModView, game: GameView, canUpdate: boolean, claudeBusy: boolean): Flag {
+  const s = m.status;
+  if (s.damaged || s.error) return "bad";
+  if (canUpdate || (isOn(m) && buildMismatch(m, game))) return "warn";
+  if (claudeBusy) return "claude";
+  return null;
+}
+
+const FLAG_TITLE: Record<Exclude<Flag, null>, string> = {
+  bad: "문제가 있어요",
+  warn: "업데이트나 확인이 필요해요",
+  claude: "Claude 작업본을 금고에 저장하기 전",
+};
+
+function ModIcon({ m, accent, size }: { m: ModView; accent: string; size: number }) {
+  const [ok, setOk] = useState(true);
+  if (m.icon && ok) return <img className="mod-icon" src={m.icon} alt="" width={size} height={size} onError={() => setOk(false)} />;
+  const letter = [...shortName(m.name)][0]?.toUpperCase() ?? "?";
+  return (
+    <span className="mod-icon fallback" style={{ width: size, height: size, ["--accent" as string]: accent, fontSize: size * 0.42 }} aria-hidden="true">
+      {letter}
+    </span>
+  );
+}
+
+function ModTile({ m, accent, working, flag, onOpen }: { m: ModView; accent: string; working: boolean; flag: Flag; onOpen: () => void }) {
+  const on = isOn(m);
+  return (
+    <li>
+      <button className={`tile ${on ? "on" : "off"} ${working ? "working" : ""}`} onClick={onOpen} title={m.description ?? m.name}>
+        <span className="tile-icon">
+          <ModIcon m={m} accent={accent} size={58} />
+          {flag && <span className={`tile-flag ${flag}`} title={FLAG_TITLE[flag]} />}
+        </span>
+        <span className="tile-name">{shortName(m.name)}</span>
+        <span className="tile-ver num">{on ? `v${m.version}` : "꺼짐"}</span>
+      </button>
+    </li>
+  );
 }

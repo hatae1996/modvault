@@ -33,6 +33,10 @@ export interface ModView {
   requires: string[];
   replaces: string[];
   changelog: ChangelogEntry[];
+  /** group in the mod grid (mod.json "category") */
+  category: string | null;
+  /** data URL of the mod's icon.svg / icon.png, if it has one */
+  icon: string | null;
   dir: string;
   status: ModStatus;
 }

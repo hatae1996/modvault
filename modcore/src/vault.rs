@@ -455,6 +455,7 @@ pub fn create_mod(game: &VaultGame, name: &str, id: &str) -> Result<VaultMod> {
         game_build: None,
         requires: vec![],
         replaces: vec![],
+        category: None,
         install: vec![InstallRule::default()],
         changelog: vec![ChangelogEntry { version: "0.1.0".into(), date: None, notes: "처음 만듦".into() }],
     };

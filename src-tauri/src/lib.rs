@@ -119,6 +119,9 @@ struct ModView {
     requires: Vec<String>,
     replaces: Vec<String>,
     changelog: Vec<ChangelogEntry>,
+    category: Option<String>,
+    /// `icon.svg` / `icon.png` / `icon.webp` / `icon.jpg` next to mod.json, as a data URL.
+    icon: Option<String>,
     dir: PathBuf,
     status: ModStatus,
 }
@@ -192,6 +195,21 @@ fn cover_data_url(p: &Path) -> Option<String> {
         _ => "image/jpeg",
     };
     Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// A mod's own icon file, if it has one. Small files only: it is sent to the screen on every refresh.
+fn mod_icon(dir: &Path) -> Option<String> {
+    for (name, mime) in [("icon.svg", "image/svg+xml"), ("icon.png", "image/png"), ("icon.webp", "image/webp"), ("icon.jpg", "image/jpeg")] {
+        let p = dir.join(name);
+        let Ok(meta) = std::fs::metadata(&p) else { continue };
+        if !meta.is_file() || meta.len() > 512 * 1024 {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&p) {
+            return Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
+        }
+    }
+    None
 }
 
 // ------------------------------------------------------------------ commands
@@ -288,6 +306,8 @@ async fn load_library(state: State<'_, AppState>, quick: Option<bool>) -> CmdRes
                         requires: mf.requires.clone(),
                         replaces: mf.replaces.clone(),
                         changelog: mf.changelog.clone(),
+                        category: mf.category.clone().filter(|c| !c.trim().is_empty()),
+                        icon: mod_icon(&m.dir),
                         dir: m.dir.clone(),
                         status: statuses.as_ref().and_then(|s| s.get(mi).cloned()).unwrap_or_else(|| engine::quick_status(m, rec)),
                     }

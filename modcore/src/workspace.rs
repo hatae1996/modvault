@@ -348,6 +348,7 @@ fn claude_md(info: &GameInfo) -> String {
   "description": "한 줄 설명",
   "gameVersion": "이 모드를 만든 게임 버전 (모르면 비워 둬)",
   "requires": [],
+  "category": "화면 표시",
   "install": [{{ "from": "files", "root": "game", "to": "" }}],
   "changelog": [{{ "version": "1.0.0", "date": "YYYY-MM-DD", "notes": "무엇을 바꿨는지" }}]
 }}
@@ -355,6 +356,8 @@ fn claude_md(info: &GameInfo) -> String {
 
 - `requires`: 먼저 적용돼야 하는 같은 게임의 다른 모드 폴더 이름 (예: `["bepinex"]`)
 - `install.root`: `game`(게임 폴더), `localLow`, `roaming`, `localAppData`, `documents`
+- `category`: 앱이 모드를 아이콘으로 묶어 보여 주는 분류. 다른 모드의 `mod.json`에 있는 분류 중 맞는 걸 그대로 쓰고, 맞는 게 없을 때만 짧은 새 이름을 써.
+- 아이콘: `mod.json` 옆에 `icon.svg`(64×64)를 둬. 다른 모드의 `icon.svg`와 같은 모양(둥근 사각 배경 + 흰 선 그림)으로 맞춰. 버전은 올리지 않아도 돼.
 - 버전 규칙: 번역 추가나 버그 수정은 끝자리(1.0.0 → 1.0.1), 기능 추가는 가운데 자리(1.0.0 → 1.1.0)
 - `gameBuild`는 적지 마. 사용자가 앱에서 "지금 빌드에서 동작 확인함"으로 기록해.
 
