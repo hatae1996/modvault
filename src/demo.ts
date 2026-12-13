@@ -82,7 +82,11 @@ const lib: Library = {
       short: "LC",
       notes: null,
       dir: "E:\\ModVault\\games\\lethal-company",
-      workspace: null,
+      workspace: {
+        path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Lethal Company\\_ModVault",
+        originals: 0,
+        mods: lethalMods.slice(0, 6).map((m) => ({ id: m.id, name: m.name, version: m.version, vaultVersion: m.version, state: "changed" as const, fileCount: 1, changelogTop: "아이콘·분류 추가", error: null })),
+      },
       orphans: [],
       icon: null,
       checking: false,
@@ -296,6 +300,7 @@ export async function demoInvoke<T>(cmd: string, args: Record<string, unknown>):
     case "upload_workspace_mod": {
       const g = lib.games.find((x) => x.id === args.gameId)!;
       const w = g.workspace!.mods.find((x) => x.id === args.modId)!;
+      await new Promise((r) => setTimeout(r, 250));
       w.state = "same";
       w.vaultVersion = w.version;
       return out(`v${w.version}을 금고에 저장하고, 게임에 들어 있는 파일을 이 PC의 적용 기록으로 등록했어요`);

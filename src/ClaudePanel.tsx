@@ -47,6 +47,29 @@ export function ClaudePanel({ game, onRefresh, notify }: Props) {
   const upload = (m: WsMod) =>
     wrap(`up-${m.id}`, () => api.uploadWorkspaceMod(game.id, m.id), (msg) => [`${m.name}을 금고에 저장했어요`, [String(msg)]]);
 
+  /** Saves every new/changed working copy one after another; conflicts still need their own confirmation. */
+  const uploadAll = async (list: WsMod[]) => {
+    const failed: string[] = [];
+    let saved = 0;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      setBusy(`all ${i + 1}/${list.length}`);
+      try {
+        await api.uploadWorkspaceMod(game.id, m.id);
+        saved++;
+      } catch (e) {
+        failed.push(`${m.name}: ${String(e)}`);
+      }
+    }
+    if (failed.length === 0) notify("ok", `${saved}개를 금고에 저장했어요`);
+    else notify("error", `${saved}개 저장, ${failed.length}개 실패`, failed);
+    try {
+      await onRefresh();
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const discard = (m: WsMod) =>
     wrap(`discard-${m.id}`, () => api.discardWorkingCopy(game.id, m.id), () => [`${m.name} 작업본을 지웠어요`]);
 
@@ -71,6 +94,7 @@ export function ClaudePanel({ game, onRefresh, notify }: Props) {
   }
 
   const incoming = ws.mods.filter((m) => m.state !== "same" || m.error);
+  const savable = incoming.filter((m) => (m.state === "new" || m.state === "changed") && !m.error);
 
   return (
     <section className={`claude-panel ${incoming.some((m) => m.state === "new" || m.state === "changed") ? "has-incoming" : ""}`} aria-labelledby="claude-title">
@@ -79,16 +103,22 @@ export function ClaudePanel({ game, onRefresh, notify }: Props) {
         <code className="cp-path" title={ws.path}>
           {ws.path}
         </code>
-        <div className="spacer" />
-        <button className="btn small primary" onClick={copyPrompt}>
-          Claude에게 줄 안내 복사
-        </button>
-        <button className="btn small" onClick={() => api.openPath(ws.path)}>
-          폴더 열기
-        </button>
-        <button className="btn small ghost" disabled={busy !== null} onClick={prepare} title="CLAUDE.md의 모드 목록을 새로 쓰고, 금고가 더 새로운 작업본을 갱신해요">
-          규칙 새로 쓰기
-        </button>
+        <div className="cp-head-actions">
+          {savable.length > 1 && (
+            <button className="btn small primary" disabled={busy !== null} onClick={() => uploadAll(savable)}>
+              {busy?.startsWith("all ") ? `저장 중 ${busy.slice(4)}` : `모두 금고에 저장 (${savable.length})`}
+            </button>
+          )}
+          <button className={`btn small ${savable.length > 1 ? "" : "primary"}`} onClick={copyPrompt}>
+            Claude에게 줄 안내 복사
+          </button>
+          <button className="btn small" onClick={() => api.openPath(ws.path)}>
+            폴더 열기
+          </button>
+          <button className="btn small ghost" disabled={busy !== null} onClick={prepare} title="CLAUDE.md의 모드 목록을 새로 쓰고, 금고가 더 새로운 작업본을 갱신해요">
+            규칙 새로 쓰기
+          </button>
+        </div>
       </div>
 
       {incoming.length === 0 ? (
