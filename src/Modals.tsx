@@ -202,7 +202,7 @@ export function SettingsModal({ lib, git, onClose, onChanged, notify }: { lib: L
           <p className="hint">
             이 PC에 git이 없어요. <b>git-scm.com</b>에서 설치한 뒤 앱을 다시 열어 주세요.
           </p>
-        ) : git.isRepo ? (
+        ) : git.isRepo && git.hasRemote ? (
           <>
             <p className="setting-value">{git.remoteUrl ?? "원격 저장소 없음"}</p>
             <p className="hint">
@@ -219,14 +219,14 @@ export function SettingsModal({ lib, git, onClose, onChanged, notify }: { lib: L
         ) : (
           <>
             <p className="hint">
-              GitHub에서 비공개(Private) 저장소를 하나 만들고 주소를 붙여 넣으세요. 금고 폴더가 Git 저장소가 되고, 사이드바의 백업 버튼으로 올릴 수 있어요.
+              GitHub에서 비공개(Private) 저장소를 하나 만들고 주소를 붙여 넣으세요. 연결하면 금고가 바뀔 때마다 자동으로 올라가요.
             </p>
             <label className="field">
               <span>저장소 주소</span>
               <input value={remote} onChange={(e) => setRemote(e.target.value)} placeholder="https://github.com/아이디/my-mods.git" />
             </label>
             <div className="row-actions">
-              <button className="btn small primary" disabled={busy} onClick={() => wrap(() => api.gitInit(remote.trim() || null), "Git 저장소를 만들었어요")}>
+              <button className="btn small primary" disabled={busy || !remote.trim()} onClick={() => wrap(() => api.gitInit(remote.trim()), "금고를 GitHub와 연결했어요")}>
                 금고를 GitHub와 연결
               </button>
             </div>

@@ -68,6 +68,40 @@ export default function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [refresh]);
 
+  // Automatic backup: whenever a check finds something GitHub doesn't have yet.
+  const backingUp = useRef(false);
+  const failedAt = useRef(0);
+  const doneAt = useRef(0);
+  const [backup, setBackup] = useState<"idle" | "running" | "failed">("idle");
+  const runBackup = useCallback(async () => {
+    if (backingUp.current) return;
+    backingUp.current = true;
+    setBackup("running");
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    try {
+      await api.gitBackup(`모드 백업 ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`);
+      failedAt.current = 0;
+      doneAt.current = Date.now();
+      setBackup("idle");
+    } catch (e) {
+      // say it once, then retry quietly every 10 minutes
+      if (!failedAt.current) notify("error", "GitHub에 백업하지 못했어요", [String(e)]);
+      failedAt.current = Date.now();
+      setBackup("failed");
+    } finally {
+      backingUp.current = false;
+      setGit(await api.gitStatus().catch(() => null));
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    if (!git?.isRepo || !git.hasRemote || (git.changes === 0 && git.ahead === 0 && git.lastCommitTime)) return;
+    const wait = failedAt.current ? Math.max(0, failedAt.current + 600_000 - Date.now()) : Math.max(3000, doneAt.current + 60_000 - Date.now());
+    const t = setTimeout(runBackup, wait);
+    return () => clearTimeout(t);
+  }, [git, runBackup]);
+
   const game = useMemo(() => {
     if (!lib) return null;
     return lib.games.find((g) => g.id === selected) ?? lib.games[0] ?? null;
@@ -91,12 +125,12 @@ export default function App() {
       <Sidebar
         lib={lib}
         git={git}
+        backup={backup}
+        onBackup={runBackup}
         selected={game?.id ?? null}
         onSelect={select}
         onAddGame={() => setModal("addGame")}
         onSettings={() => setModal("settings")}
-        onRefresh={refresh}
-        notify={notify}
       />
       <main className="panel">
         <div className="panel-body">

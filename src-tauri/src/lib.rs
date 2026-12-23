@@ -632,9 +632,12 @@ async fn git_status(state: State<'_, AppState>) -> CmdResult<GitStatus> {
 
 #[tauri::command]
 async fn git_backup(state: State<'_, AppState>, message: String) -> CmdResult<String> {
-    let mut store = state.store.lock().unwrap();
-    let v = current_vault(&state, &mut store)?;
-    git::backup(&v.root, &message).map_err(err)
+    // the upload can take minutes: don't hold the store (and the whole app) meanwhile
+    let root = {
+        let mut store = state.store.lock().unwrap();
+        current_vault(&state, &mut store)?.root
+    };
+    tauri::async_runtime::spawn_blocking(move || git::backup(&root, &message)).await.map_err(|e| e.to_string())?.map_err(err)
 }
 
 #[tauri::command]

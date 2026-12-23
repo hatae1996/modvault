@@ -1,39 +1,23 @@
 import { useState } from "react";
-import { api, type GameView, type GitStatus, type Library } from "./api";
-import type { Notify } from "./App";
+import { type GameView, type GitStatus, type Library } from "./api";
 import { ago, DEFAULT_ACCENT, gameAttention, initials, isOn } from "./util";
 
 interface Props {
   lib: Library | null;
   git: GitStatus | null;
+  backup: "idle" | "running" | "failed";
+  onBackup: () => void;
   selected: string | null;
   onSelect: (id: string) => void;
   onAddGame: () => void;
   onSettings: () => void;
-  onRefresh: () => void;
-  notify: Notify;
 }
 
-export function Sidebar({ lib, git, selected, onSelect, onAddGame, onSettings, onRefresh, notify }: Props) {
+export function Sidebar({ lib, git, backup, onBackup, selected, onSelect, onAddGame, onSettings }: Props) {
   const [query, setQuery] = useState("");
-  const [busy, setBusy] = useState(false);
   const games = (lib?.games ?? []).filter((g) => g.name.toLowerCase().includes(query.toLowerCase()));
-  const unsaved = git?.isRepo ? git.changes + git.ahead : 0;
-
-  const backup = async () => {
-    setBusy(true);
-    try {
-      const d = new Date();
-      const p = (n: number) => String(n).padStart(2, "0");
-      const msg = await api.gitBackup(`모드 백업 ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`);
-      notify("ok", "GitHub에 백업했어요", [msg]);
-      onRefresh();
-    } catch (e) {
-      notify("error", "백업하지 못했어요", [String(e)]);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const linked = !!git?.isRepo && git.hasRemote;
+  const unsaved = linked ? git!.changes + git!.ahead : 0;
 
   return (
     <aside className="sidebar">
@@ -64,11 +48,15 @@ export function Sidebar({ lib, git, selected, onSelect, onAddGame, onSettings, o
           </div>
           {lib?.vault && git && (
             <>
-              <div className={`git-line ${!git.installed || unsaved ? "warn" : git.isRepo ? "ok" : ""}`}>
+              <div className={`git-line ${!git.installed || !linked || unsaved || backup === "failed" ? "warn" : "ok"}`}>
                 {!git.installed
                   ? "이 PC에 git이 없어요"
-                  : !git.isRepo
+                  : !linked
                     ? "GitHub 백업 설정 안 됨"
+                    : backup === "running"
+                      ? "GitHub에 백업 중…"
+                      : backup === "failed"
+                        ? "GitHub 백업 실패"
                     : git.changes > 0
                       ? `백업 안 된 변경 ${git.changes}개`
                       : git.ahead > 0
@@ -77,10 +65,12 @@ export function Sidebar({ lib, git, selected, onSelect, onAddGame, onSettings, o
                           ? `GitHub 백업 ${ago(git.lastCommitTime)}`
                           : "GitHub 백업됨"}
               </div>
-              {git.isRepo ? (
-                <button className="btn small block" onClick={backup} disabled={busy || unsaved === 0}>
-                  {busy ? "백업 중…" : unsaved ? "GitHub에 백업" : "백업할 변경 없음"}
-                </button>
+              {linked ? (
+                (unsaved > 0 || backup === "failed") && (
+                  <button className="btn small block" onClick={onBackup} disabled={backup === "running"}>
+                    지금 백업
+                  </button>
+                )
               ) : (
                 <button className="btn small block" onClick={onSettings}>
                   GitHub 연결하기
